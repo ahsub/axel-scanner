@@ -27,7 +27,10 @@
  *   node tests/strategy-output-81.test.js --snapshot <snap.json.gz> --old <ko-prompts alt> --new <ko-prompts neu>
  *     [--strategy momentum] [--gate green|amber|red] [--digest-generator <pfad>]
  *     [--runs N --out <verzeichnis> [--model <modell-id>] [--max-tokens 8192] [--temperature t]]
- *   Teil 2 braucht ANTHROPIC_API_KEY. Ausgabe auf der Konsole ohne Einzeltitel; die
+ *   --selftest-acceptance: prueft nur die Abnahmelogik von Teil 2 (ohne API, ohne Snapshot-Nutzung).
+ *   Teil 2 braucht ANTHROPIC_API_KEY. Abnahme nur bei je N vollstaendigen Laeufen (HTTP 200,
+ *   Text, stop_reason end_turn) in beiden Staenden und 0 verbotenen Aussagen im neuen Stand.
+ * Ausgabe auf der Konsole ohne Einzeltitel; die
  *   Archivdateien (--out) enthalten die vollstaendigen Ausgaben und gehoeren NICHT ins
  *   oeffentliche Repo.
  */
@@ -120,6 +123,63 @@ if (tieTop3) FORBIDDEN.push(['höchster Strategy Fit bei Gleichstand', /höchste
 }
 function scan(text) { return FORBIDDEN.filter(f => f[1].test(text)).map(f => f[0]); }
 
+// ── Abnahmelogik Teil 2 (nach Review 01.12.2026) ──────────────────────────
+// Ein Lauf ist nur dann auswertbar (COMPLETE), wenn HTTP 200, kein API-Fehler,
+// nicht leerer Text und stop_reason === 'end_turn' (also nicht bei max_tokens
+// abgeschnitten). Alle anderen Laeufe sind API_ERROR, EMPTY oder INCOMPLETE und
+// werden archiviert, aber nicht als geprueft gezaehlt.
+function classifyRun(rec) {
+  if (rec.error || rec.httpStatus !== 200 || (rec.apiResponseMeta && rec.apiResponseMeta.error)) return 'API_ERROR';
+  if (!rec.output || !String(rec.output).trim()) return 'EMPTY';
+  const sr = rec.apiResponseMeta && rec.apiResponseMeta.stop_reason;
+  if (sr !== 'end_turn') return 'INCOMPLETE';
+  return 'COMPLETE';
+}
+// Abnahme: beide Staende je `runs` vollstaendige Laeufe UND 0 verbotene
+// Aussagen in den vollstaendigen Laeufen des neuen Stands.
+function acceptance(summary, runs) {
+  const reasons = [];
+  ['alt', 'neu'].forEach(st => {
+    if (summary[st].complete !== runs) reasons.push(st + ': ' + summary[st].complete + '/' + runs + ' vollständig (' + JSON.stringify(summary[st].byStatus) + ')');
+  });
+  if (summary.neu.hits !== 0) reasons.push('neu: ' + summary.neu.hits + ' verbotene Aussagen');
+  return { ok: reasons.length === 0, reasons };
+}
+function emptySummary() {
+  return { alt: { complete: 0, hits: 0, byStatus: {} }, neu: { complete: 0, hits: 0, byStatus: {} } };
+}
+function addToSummary(summary, stand, rec) {
+  const s = summary[stand];
+  s.byStatus[rec.runStatus] = (s.byStatus[rec.runStatus] || 0) + 1;
+  if (rec.runStatus === 'COMPLETE') { s.complete++; s.hits += rec.forbiddenHits.length; }
+}
+
+// Selbsttest der Abnahmelogik ohne API (--selftest-acceptance)
+function selftestAcceptance() {
+  console.log('\nSelbsttest Abnahmelogik');
+  const mkRec = (o) => Object.assign({ httpStatus: 200, output: 'Text', apiResponseMeta: { stop_reason: 'end_turn', error: null } }, o);
+  check('S-A1 API-Fehler -> API_ERROR', classifyRun(mkRec({ httpStatus: 500, output: '' })) === 'API_ERROR');
+  check('S-A2 Netzwerkfehler -> API_ERROR', classifyRun({ error: 'fetch failed' }) === 'API_ERROR');
+  check('S-A3 leere Antwort -> EMPTY', classifyRun(mkRec({ output: '  ' })) === 'EMPTY');
+  check('S-A4 max_tokens -> INCOMPLETE', classifyRun(mkRec({ apiResponseMeta: { stop_reason: 'max_tokens', error: null } })) === 'INCOMPLETE');
+  check('S-A5 end_turn mit Text -> COMPLETE', classifyRun(mkRec({})) === 'COMPLETE');
+  let sm = emptySummary();
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: [] }); addToSummary(sm, 'neu', { runStatus: 'API_ERROR', forbiddenHits: null }); }
+  check('S-A6 fünf API-Fehler im neuen Stand -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+  sm = emptySummary();
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: [] }); addToSummary(sm, 'neu', { runStatus: i === 4 ? 'INCOMPLETE' : 'COMPLETE', forbiddenHits: [] }); }
+  check('S-A7 ein abgeschnittener Lauf -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+  sm = emptySummary();
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: ['x'] }); addToSummary(sm, 'neu', { runStatus: 'COMPLETE', forbiddenHits: i === 2 ? ['Ausbruchsvolumen'] : [] }); }
+  check('S-A8 Treffer im neuen Stand -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+  sm = emptySummary();
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: ['x'] }); addToSummary(sm, 'neu', { runStatus: 'COMPLETE', forbiddenHits: [] }); }
+  check('S-A9 je 5 vollständig, neu 0 Treffer -> bestanden', acceptance(sm, 5).ok === true);
+  sm = emptySummary();
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: i ? 'COMPLETE' : 'API_ERROR', forbiddenHits: [] }); addToSummary(sm, 'neu', { runStatus: 'COMPLETE', forbiddenHits: [] }); }
+  check('S-A10 alter Stand unvollständig -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+}
+
 async function part2() {
   const runs = parseInt(arg('--runs', '0'), 10);
   if (!runs) return;
@@ -133,7 +193,7 @@ async function part2() {
   console.log('\nTeil 2 — ' + runs + ' Läufe je Stand, Modell ' + model + ' (Gleichstand Top-3: ' + tieTop3 + ')');
   const meta = { snapshot: path.basename(snapPath), snapshotSha256: sha(snapRaw), promptPath: pathLabel, strategy, lbKey, model, maxTokens, temperature, gate: gateColor,
     candidates: tickers.map(t => t.sym), marktkontext: mk };
-  const hits = { alt: 0, neu: 0 };
+  const summary = emptySummary();
   for (const [stand, prompt, version] of [['alt', pOld, OLD.VERSION], ['neu', pNew, NEW.VERSION]]) {
     for (let i = 1; i <= runs; i++) {
       const rec = Object.assign({}, meta, { stand, promptVersion: version, promptSha256: sha(prompt), inputSha256: sha(mk), run: i, startedAt: new Date().toISOString() });
@@ -141,19 +201,27 @@ async function part2() {
         const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST',
           headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
           body: JSON.stringify(Object.assign({ model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }, temperature != null ? { temperature } : {})) });
-        const j = await r.json();
         rec.httpStatus = r.status;
+        const j = await r.json();
         rec.output = (j.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
         rec.apiResponseMeta = { id: j.id, model: j.model, stop_reason: j.stop_reason, usage: j.usage, error: j.error || null };
       } catch (e) { rec.error = String(e && e.message || e); }
+      rec.runStatus = classifyRun(rec);
       rec.forbiddenHits = rec.output ? scan(rec.output) : null;
-      if (rec.forbiddenHits) hits[stand] += rec.forbiddenHits.length;
+      addToSummary(summary, stand, rec);
       fs.writeFileSync(path.join(out, `${stand}-run${String(i).padStart(2, '0')}.json`), JSON.stringify(rec, null, 2));
-      console.log('  ' + stand + ' Lauf ' + i + ': ' + (rec.output ? (rec.forbiddenHits.length ? 'Treffer: ' + rec.forbiddenHits.join(', ') : 'keine Treffer') : 'FEHLER ' + (rec.error || rec.httpStatus)));
+      console.log('  ' + stand + ' Lauf ' + i + ': ' + rec.runStatus
+        + (rec.runStatus === 'COMPLETE' ? ' · ' + (rec.forbiddenHits.length ? 'Treffer: ' + rec.forbiddenHits.join(', ') : 'keine Treffer')
+           : ' (nicht auswertbar: ' + (rec.error || (rec.apiResponseMeta && (rec.apiResponseMeta.error && rec.apiResponseMeta.error.message || rec.apiResponseMeta.stop_reason)) || rec.httpStatus) + ')'));
     }
   }
-  check('Teil 2: keine verbotenen Aussagen im neuen Stand (alle Läufe)', hits.neu === 0, hits.neu + ' Treffer');
-  console.log('       Info: Treffer alt ' + hits.alt + ', neu ' + hits.neu + ' · Archiv: ' + out);
+  const acc = acceptance(summary, runs);
+  fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify({ runs, summary, acceptance: acc, finishedAt: new Date().toISOString() }, null, 2));
+  check('Teil 2: je Stand ' + runs + ' vollständige Läufe UND 0 verbotene Aussagen im neuen Stand', acc.ok, acc.reasons.join('; '));
+  console.log('       Info: alt ' + JSON.stringify(summary.alt) + ' · neu ' + JSON.stringify(summary.neu) + ' · Archiv: ' + out);
 }
 
-part1().then(() => { buildForbidden(); return part2(); }).then(() => { console.log('\n' + passed + ' bestanden, ' + failed + ' fehlgeschlagen'); process.exit(failed ? 1 : 0); });
+const main = args.includes('--selftest-acceptance')
+  ? Promise.resolve().then(selftestAcceptance)
+  : part1().then(() => { buildForbidden(); return part2(); });
+main.then(() => { console.log('\n' + passed + ' bestanden, ' + failed + ' fehlgeschlagen'); process.exit(failed ? 1 : 0); });
