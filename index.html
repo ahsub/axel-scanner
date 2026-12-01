@@ -34,7 +34,8 @@
            Gleichstand-Satzrahmen, Kennzeichnungen im Momentum-Strategieprinzip). Neuer Helper
            _strategyGateForPrompt(): ctx.strategyGate fuer openKiBriefing(), runAlphaLbKI(),
            runBestOpportunityKI() (MCM-finales Gate aus window._lastMseResult, Stand der
-           Kandidaten = last_trading_day). Digest-Cache-Texte (Public, naechtlich) enthalten
+           Kandidaten = last_trading_day) — nach Review 01.12. nur bei nachgewiesener gleicher
+           Datenbasis (_gateDataBasisVerified()); derzeit daher null = „nicht übergeben“. Digest-Cache-Texte (Public, naechtlich) enthalten
            kein Gate und weisen das ab Vendor-Update ausdruecklich aus. Keine Aenderung an
            Scoring, Gates, Auswahl, Aggregator, Track Record.
      v517: SUITE №80 Alpha Desk „Beste Chancen“ (01.12.2026, Prüf-Branch impl-80-beste-chancen,
@@ -17760,8 +17761,13 @@ function _getVixRobust() {
 // (ko-prompts.js v2.56.0, _strategyGateBlock()). Ohne Gate: null — der
 // Prompt sagt dann ausdruecklich "nicht übergeben". Datenstand: Gate wird im
 // Browser aus Live-Indikatoren berechnet, Kandidaten stammen aus dem
-// Aggregator-Snapshot (last_trading_day); beide Staende werden mitgegeben.
+// Aggregator-Snapshot (last_trading_day).
+// ENTSCHEIDUNG Axel 01.12.2026 (nach Review): Solange die gleiche Datenbasis
+// nicht nachweisbar ist (_gateDataBasisVerified() === false), wird KEIN Gate
+// uebergeben; der Prompt sagt dann „Strategie-Gate: nicht übergeben“. Blosses
+// Mitgeben zweier unterschiedlich datierter Staende erfuellt P1 nicht.
 function _strategyGateForPrompt(stratId) {
+  if (typeof _gateDataBasisVerified !== 'function' || _gateDataBasisVerified() !== true) return null;
   var st = window._lastMseResult && window._lastMseResult.strategies;
   var g = st && stratId ? st[stratId] : null;
   if (!g || !g.color) return null;
