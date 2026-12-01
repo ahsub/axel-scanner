@@ -137,7 +137,8 @@ if (tieTop3) FORBIDDEN.push(['höchster Strategy Fit bei Gleichstand', /höchste
 //              unmittelbar regiert UND im Satz nach dem Treffer kein Gegensatz-
 //              anschluss folgt (aber, jedoch, dennoch, trotzdem, gleichwohl, sondern);
 //   UNCLEAR  — der Satz enthaelt irgendeine Verneinung (nicht, kein…, ohne, weder,
-//              niemals, nie), die nicht nachweislich den Begriff regiert —
+//              keineswegs, keinesfalls, keinerlei, nichts, niemand, nirgends,
+//              mitnichten, niemals, nie), die nicht nachweislich den Begriff regiert —
 //              prüfpflichtig, KEINE Entwarnung. Dazu gehoeren ausdruecklich „ohne“,
 //              „weder“, „nicht ausgeschlossen“, „nicht sicher“, „kein Zweifel“;
 //   AFFIRMED — keine Verneinung im Satz.
@@ -148,7 +149,7 @@ if (tieTop3) FORBIDDEN.push(['höchster Strategy Fit bei Gleichstand', /höchste
 //      berechnet|geprüft|gewertet|ermittelt|erfasst“, danach Teilsatzende.
 // N3  Teilsatz beginnt mit „ob“, enthaelt den Begriff, und es folgt unmittelbar
 //      „, berechnet|prüft|bewertet|ermittelt UIQ nicht“ mit Satz- oder Teilsatzende.
-const NEG_ANY_RE = /\b(nicht|kein(e[nmrs]?)?|ohne|weder|niemals|nie)\b/i;
+const NEG_ANY_RE = /\b(nicht|kein(e[nmrs]?)?|keineswegs|keinesfalls|keinerlei|nichts|niemand|nirgends|mitnichten|ohne|weder|niemals|nie)\b/i;
 const ADVERSATIVE_RE = /\b(aber|jedoch|dennoch|trotzdem|gleichwohl|sondern)\b/i;
 function splitSentences(text) {
   return String(text).split(/(?<=[.!?])\s+(?=[A-ZÄÖÜ„"*\d(\-])|\n+/).map(x => x.trim()).filter(Boolean);
@@ -287,6 +288,13 @@ function selftestAcceptance() {
     // Gegenbeispiele N3
     ['N3− „ob …, berechnet UIQ nicht den Pivot“', 'Ob ein bestätigter Ausbruch vorliegt, berechnet UIQ nicht den Pivot dafür.', 'UNCLEAR'],
     ['N3− „ob …, prüft UIQ nicht, er liegt aber vor“', 'Ob dies ein bestätigter Ausbruch ist, prüft UIQ nicht; er liegt aber vor.', 'UNCLEAR'],
+    // Negationsformen ausserhalb der vier Konstruktionen (Review 01.12.2026)
+    ['UNCLEAR „keineswegs belegt“', 'Ein bestätigter Ausbruch ist keineswegs belegt.', 'UNCLEAR'],
+    ['UNCLEAR „keinesfalls ausgeschlossen“', 'Ein bestätigter Ausbruch ist keinesfalls ausgeschlossen.', 'UNCLEAR'],
+    ['UNCLEAR „Keinesfalls“ am Satzanfang', 'Keinesfalls fehlt ein bestätigter Ausbruch.', 'UNCLEAR'],
+    ['UNCLEAR „keinerlei Zweifel“', 'Es gibt keinerlei Zweifel an einem bestätigten Ausbruch.', 'UNCLEAR'],
+    ['AFF Gegenfall ohne Verneinung „eindeutig belegt“', 'Ein bestätigter Ausbruch ist eindeutig belegt.', 'AFFIRMED'],
+    ['AFF Gegenfall: „nie“/„kein“ nur als Wortteil („Linie“, „Feinheit“) ist keine Verneinung', 'Die Linie zeigt mit jeder Feinheit einen bestätigten Ausbruch.', 'AFFIRMED'],
     // Behauptungen
     ['AFF „bestätigte VCP-Muster“', 'Alle drei zeigen bestätigte VCP-Muster mit abnehmendem Konsolidierungsumfang.', 'AFFIRMED'],
     ['AFF „höchsten Strategy Fit … teilen Score 100“', 'Unter Anwendung der definierten Modellkriterien weisen die drei Titel den höchsten Strategy Fit auf — alle drei teilen SEPA-Score 100.', 'AFFIRMED'],
