@@ -39,8 +39,8 @@ const code =
 const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(code + '\nthis.selectBestOpportunities=selectBestOpportunities;this.bestOppForeignTickers=bestOppForeignTickers;'
-  + 'this._alphaTickerLine=_alphaTickerLine;this.BEST_OPP_THRESHOLDS=BEST_OPP_THRESHOLDS;this.BEST_OPP_MAX_PER_STRATEGY=BEST_OPP_MAX_PER_STRATEGY;', ctx);
-const { selectBestOpportunities, bestOppForeignTickers, _alphaTickerLine, BEST_OPP_THRESHOLDS, BEST_OPP_MAX_PER_STRATEGY } = ctx;
+  + 'this._alphaTickerLine=_alphaTickerLine;this.BEST_OPP_THRESHOLDS=BEST_OPP_THRESHOLDS;this.BEST_OPP_MAX_PER_STRATEGY=BEST_OPP_MAX_PER_STRATEGY;this._gateDataBasisVerified=_gateDataBasisVerified;', ctx);
+const { selectBestOpportunities, bestOppForeignTickers, _alphaTickerLine, BEST_OPP_THRESHOLDS, BEST_OPP_MAX_PER_STRATEGY, _gateDataBasisVerified } = ctx;
 
 let failed = 0, passed = 0;
 function check(name, cond, info) {
@@ -64,9 +64,20 @@ function gatesAll(color, overrides) {
   return Object.assign(g, overrides || {});
 }
 const row = (sym, f) => Object.assign({ sym: sym, score: 100, grade: 'A+', price: 10 }, f);
-const OPTS = { knownStrategies: KNOWN, strategyOrder: KNOWN };
+// Logik-Tests mit unterstelltem Datenbasis-Nachweis; der Produktionsstand (kein Nachweis) wird in F0 geprueft.
+const OPTS = { knownStrategies: KNOWN, strategyOrder: KNOWN, gateDataBasisVerified: true };
 
 console.log('Synthetische Faelle');
+// Fall 0: Produktionsstand — Datenbasis nicht nachweisbar -> gesperrt (Entscheidung 01.12.2026)
+{
+  const lbs = { long_mr: [row('R1', { sMrLong: 80 })] };
+  const g = gatesAll('red', { meanrev: { color: 'green' } });
+  check('F0 _gateDataBasisVerified() liefert derzeit false', _gateDataBasisVerified() === false);
+  const r = selectBestOpportunities(lbs, g, s2l, { knownStrategies: KNOWN, strategyOrder: KNOWN, gateDataBasisVerified: _gateDataBasisVerified() });
+  check('F0 ohne Nachweis: ERROR GATE_DATA_BASIS_UNVERIFIED, keine Auswahl', r.status === 'ERROR' && r.errors.length === 1 && r.errors[0].code === 'GATE_DATA_BASIS_UNVERIFIED' && r.groups.length === 0, J(r));
+  const r2 = selectBestOpportunities(lbs, g, s2l, { knownStrategies: KNOWN, strategyOrder: KNOWN });
+  check('F0 fehlende Angabe gilt als nicht nachgewiesen', r2.status === 'ERROR' && r2.errors[0].code === 'GATE_DATA_BASIS_UNVERIFIED');
+}
 // Fall 1: nur MR gruen; Momentum-Zeilen mit hohem Composite duerfen nicht erscheinen (A1/A3)
 {
   const lbs = {
@@ -86,7 +97,7 @@ console.log('Synthetische Faelle');
     long_minervini: [row('A', { sMinervini: 90 }), row('B', { sMinervini: 74 })],
     long_swing: [row('C', { sSwing: 70 }), row('A', { sSwing: 71 })],
     long_mr: [row('D', { sMrLong: 60 })],
-    short_breakdown: [row('E', { sBreakdown: 55 })],
+    short_breakdown: [row('E', { sBreakdown: 55, sFading: 10 })],
     short_fading: [row('F', { sFading: 69 })]
   };
   const gates = gatesAll('red', { momentum: { color: 'green' }, swing: { color: 'green' }, breakdown: { color: 'green' }, meanrev: { color: 'amber' } });
@@ -148,6 +159,7 @@ console.log('Synthetische Faelle');
   check('F6 identische Auswahl bei gemischter Eingabe', strip(r1) === strip(r2));
   check('F6 Begrenzung auf ' + BEST_OPP_MAX_PER_STRATEGY + ' je Strategie', r1.groups[0].candidates.length === BEST_OPP_MAX_PER_STRATEGY);
   check('F6 verdeckter Gleichstand ausgewiesen (2 weitere mit 100)', r1.groups[0].hiddenTies === 2 && r1.groups[0].qualifiedCount === 12, J({ h: r1.groups[0].hiddenTies, q: r1.groups[0].qualifiedCount }));
+  check('F6 weitere qualifizierte Titel gezaehlt (7 nicht angezeigt)', r1.groups[0].hiddenQualified === 7 && r1.groups[0].lbSize === 12);
   let same = true; for (let i = 0; i < 20; i++) if (strip(selectBestOpportunities({ long_minervini: base }, g, s2l, OPTS)) !== strip(r1)) same = false;
   check('F6 20 Wiederholungen identisch', same);
 }
@@ -157,8 +169,15 @@ console.log('Synthetische Faelle');
   check('F7 fremder Titel erkannt, eigene und Indikator-Kuerzel nicht', J(f) === J(['CCC']), J(f));
   check('F7 leerer Text -> keine Treffer', bestOppForeignTickers('', ['AAA'], ['AAA']).length === 0);
 }
+// Fall 9: Breakdown nur in Aggregator-Richtung (sBreakdown ≥ 55 UND ≥ sFading)
+{
+  const lbs = { short_breakdown: [row('B1', { sBreakdown: 60, sFading: 40 }), row('B2', { sBreakdown: 60, sFading: 61 }), row('B3', { sBreakdown: 55, sFading: 55 }), row('B4', { sBreakdown: 40, sFading: 60 }), row('B5', { sBreakdown: 70 })] };
+  const r = selectBestOpportunities(lbs, gatesAll('red', { breakdown: { color: 'green' } }), s2l, OPTS);
+  check('F9 Breakdown: nur B1/B3, B2 (Fading-Richtung) und B4 (unter Schwelle) ausgeschlossen', r.groups.length === 1 && J(r.groups[0].candidates.map(c => c.sym)) === J(['B1', 'B3']), J(r.groups.map(g => g.candidates.map(c => c.sym))));
+  check('F9 fehlender Vergleichs-Score sFading -> MISSING_SCORE', r.errors.length === 1 && r.errors[0].code === 'MISSING_SCORE' && r.errors[0].sym === 'B5', J(r.errors));
+}
 // Fall 8: Schwellen entsprechen dem dokumentierten Ist-Stand (SUITE №80 A4)
-check('F8 Schwellen wie dokumentiert', J(BEST_OPP_THRESHOLDS) === J({ meanrev: { field: 'sMrLong', min: 45 }, momentum: { field: 'sMinervini', min: 75 }, swing: { field: 'sSwing', min: 70 }, fading_short: { field: 'sFading', min: 70 }, breakdown: { field: 'sBreakdown', min: 55 } }));
+check('F8 Schwellen wie dokumentiert', J(BEST_OPP_THRESHOLDS) === J({ meanrev: { field: 'sMrLong', min: 45 }, momentum: { field: 'sMinervini', min: 75 }, swing: { field: 'sSwing', min: 70 }, fading_short: { field: 'sFading', min: 70 }, breakdown: { field: 'sBreakdown', min: 55, gteField: 'sFading' } }));
 
 // ── Optional: echte Strategie-Zuordnung aus ko-prompts.js ───────────────────
 const kpPath = arg('--ko-prompts');
@@ -184,6 +203,8 @@ if (snapPath) {
   const s2lUse = realS2L || s2l;
   // Ampel 01.12.2026: nur Mean Reversion gruen (s. SUITE №80 Anlass)
   const gates = gatesAll('red', { meanrev: { color: 'green' } });
+  const r0 = selectBestOpportunities(snapLbs, gates, s2lUse, { knownStrategies: KNOWN, strategyOrder: KNOWN, gateDataBasisVerified: _gateDataBasisVerified() });
+  check('S0 Produktionsstand: Snapshot-Auswahl gesperrt (GATE_DATA_BASIS_UNVERIFIED)', r0.status === 'ERROR' && r0.errors[0].code === 'GATE_DATA_BASIS_UNVERIFIED');
   const r = selectBestOpportunities(snapLbs, gates, s2lUse, OPTS);
   const mr = (snapLbs.long_mr || []).filter(x => typeof x.sMrLong === 'number' && x.sMrLong >= 45)
     .sort((a, b) => b.sMrLong - a.sMrLong || (a.sym < b.sym ? -1 : a.sym > b.sym ? 1 : 0)).slice(0, BEST_OPP_MAX_PER_STRATEGY).map(x => x.sym);

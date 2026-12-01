@@ -39,6 +39,10 @@
            MISSING_SCORE, MISSING_GATE, NO_LEADERBOARD_DATA) statt Momentum-Fallback; Prompt je
            Strategie ueber KoPrompts.get() (IVP/HVP getrennt) mit verbindlicher Auswahl;
            A9-Kontrolle bestOppForeignTickers(). Kandidaten-Zeilenbau aus runAlphaLbKI() in
+           [Nach Review 01.12.: breakdown = sBreakdown ≥ 55 UND ≥ sFading (Aggregator-Richtung);
+           5 je Strategie nur als Darstellungsgrenze, weitere qualifizierte Titel gezaehlt;
+           Hinweis Top-20-Leaderboard; GATE_DATA_BASIS_UNVERIFIED sperrt die Funktion, bis
+           die Datenbasis von Gate und Kandidaten nachweisbar ist (_gateDataBasisVerified()).]
            _alphaTickerLine() herausgeloest (Ausgabe von runAlphaLbKI() unveraendert).
            Keine Aenderung an Scoring, Gates, Aggregator, Track Record, ko-modules.
      v516: Options-Desk: Herkunftshinweis an der EIC-Zeile (03.10.2026, SUITE №72 /
@@ -3925,7 +3929,7 @@ background:var(--bg3);color:var(--text2)">↓ Bear</button>
          dass der Nutzer erst durch 10 Leaderboard-Tabs klicken muss. Loest
          das Cold-Start-Problem fuer neue Nutzer. -->
     <div style="margin-bottom:.5rem">
-      <button onclick="runBestOpportunityKI()" id="alpha-best-opp-btn"
+      <button onclick="runBestOpportunityKI()" id="alpha-best-opp-btn" title="Derzeit gesperrt (GATE_DATA_BASIS_UNVERIFIED): Datenbasis von Strategie-Gate und Kandidaten nicht nachweisbar — Klick zeigt den Fehlerzustand"
         style="font-size:11px;padding:5px 12px;border-radius:8px;border:1px solid #818cf8;background:linear-gradient(135deg,rgba(129,140,248,0.15),rgba(168,85,247,0.15));color:#818cf8;cursor:pointer;font-weight:600">
         🎯 Beste Chancen je freigegebener Strategie
       </button>
@@ -26495,8 +26499,12 @@ function switchAlphaLB(btn, key) {
 // A4 — Mindestschwellen: Ist-Stand der Master-Shortlist in
 // ko-aggregator/market_aggregator.py build_leaderboards() (Z. 6078–6105,
 // Stand 01.12.2026), angewandt auf die unveraenderten Strategie-Felder (nicht
-// auf den regimegewichteten masterScore). NICHT neu optimiert. breakdown:
-// abgeleitet aus bestShort ≥ 55 (bestShort = max(sBreakdown, sFading)).
+// auf den regimegewichteten masterScore). NICHT neu optimiert. breakdown
+// (Entscheidung Axel 01.12.2026): Nachbildung der Aggregator-Regel
+// „bestShort ≥ 55, Richtung BREAKDOWN“ (short_dir, Z. 5799: BREAKDOWN wenn
+// sBreakdown ≥ sFading) = sBreakdown ≥ 55 UND sBreakdown ≥ sFading.
+// fading_short: sFading ≥ 70; die Schwelle 55 des Baeren-Zweigs wird waehrend
+// Runde 2 bewusst nicht uebernommen (Regimeabhaengigkeit = Folgepunkt).
 // Strategien ohne Eintrag hier haben keine dokumentierte Schwelle und liefern
 // bis zur Klaerung keine qualifizierten Kandidaten (Ergebnis, kein Fehler).
 var BEST_OPP_THRESHOLDS = {
@@ -26504,10 +26512,21 @@ var BEST_OPP_THRESHOLDS = {
   momentum:     { field: 'sMinervini', min: 75 },
   swing:        { field: 'sSwing',     min: 70 },
   fading_short: { field: 'sFading',    min: 70 },
-  breakdown:    { field: 'sBreakdown', min: 55 }
+  breakdown:    { field: 'sBreakdown', min: 55, gteField: 'sFading' }
 };
-// Vorgesehene Kandidatenzahl je freigegebener Strategie (A9).
+// Darstellungsbegrenzung je freigegebener Strategie (A9; Entscheidung Axel
+// 01.12.2026: Begrenzung der Anzeige, KEINE fachliche Auswahlgrenze). Weitere
+// qualifizierte Titel werden gezaehlt und ausgewiesen.
 var BEST_OPP_MAX_PER_STRATEGY = 5;
+
+// SUITE №81 P1 / №80 (Entscheidung Axel 01.12.2026): Gate und Kandidaten
+// muessen nachweislich aus derselben Datenbasis stammen. Das Strategie-Gate
+// wird im Browser aus Live-Indikatoren berechnet und fuehrt keinen Datenstand;
+// die Kandidaten stammen aus dem Aggregator-Snapshot. Ein Nachweis ist daher
+// derzeit NICHT moeglich -> false. Loesung nach Runde 2 (Datenstand am Gate
+// oder Berechnung aus demselben Snapshot); erst dann darf diese Funktion true
+// liefern.
+function _gateDataBasisVerified() { return false; }
 
 /**
  * Reine Funktion (keine DOM-/Netz-Zugriffe), testbar unter Node.
@@ -26515,7 +26534,8 @@ var BEST_OPP_MAX_PER_STRATEGY = 5;
  * @param gateStrategies Objekt stratId -> { color: 'green'|'amber'|'red', ... }
  *                       (window._lastMseResult.strategies, MCM-finale Gates)
  * @param stratFromLb    Funktion lbKey -> stratId (KoPrompts.stratFromLb)
- * @param opts           { thresholds, maxPerStrategy, knownStrategies[], strategyOrder[] }
+ * @param opts           { thresholds, maxPerStrategy, knownStrategies[], strategyOrder[],
+ *                         gateDataBasisVerified (Pflicht: true, sonst GATE_DATA_BASIS_UNVERIFIED) }
  * @returns { status: 'OK'|'NO_QUALIFIED_OPPORTUNITY'|'ERROR', groups, skipped, errors }
  *
  * status: OK = mindestens eine freigegebene Strategie mit Kandidaten;
@@ -26538,6 +26558,11 @@ function selectBestOpportunities(leaderboards, gateStrategies, stratFromLb, opts
   }
   if (!gateStrategies || typeof gateStrategies !== 'object' || !Object.keys(gateStrategies).length) {
     out.errors.push({ code: 'MISSING_GATE', detail: 'Strategie-Gates nicht verfuegbar' });
+    return out;
+  }
+  if (o.gateDataBasisVerified !== true) {
+    out.errors.push({ code: 'GATE_DATA_BASIS_UNVERIFIED',
+      detail: 'Strategie-Gate und Kandidaten stammen nicht nachweislich aus derselben Datenbasis — Auswahl gesperrt' });
     return out;
   }
   if (typeof stratFromLb !== 'function') {
@@ -26578,6 +26603,15 @@ function selectBestOpportunities(leaderboards, gateStrategies, stratFromLb, opts
           sym: r && (r.sym || r.ticker) || '?', detail: 'Strategie-Score ' + th.field + ' fehlt' });
         return;
       }
+      if (th.gteField) {
+        var w = r[th.gteField];
+        if (w === null || w === undefined || typeof w !== 'number' || !isFinite(w)) {
+          out.errors.push({ code: 'MISSING_SCORE', lbKey: lbKey, stratId: stratId,
+            sym: r.sym || r.ticker || '?', detail: 'Vergleichs-Score ' + th.gteField + ' fehlt' });
+          return;
+        }
+        if (v < w) return;   // Richtung laut Aggregator nicht diese Strategie
+      }
       if (v >= th.min) qualified.push({ sym: String(r.sym || r.ticker || '?'), score: v, row: r });
     });
     // A1/A9: Rangfolge nach Strategie-Score; Gleichstand reproduzierbar nach Symbol
@@ -26594,11 +26628,13 @@ function selectBestOpportunities(leaderboards, gateStrategies, stratFromLb, opts
     var hiddenTies = (last === null) ? 0 : qualified.slice(maxN).filter(function(q) { return q.score === last; }).length;
     if (!shown.length) {
       out.skipped.push({ lbKey: lbKey, stratId: stratId, reason: 'BELOW_THRESHOLD', gate: gate.color,
-        field: th.field, min: th.min });
+        field: th.field, min: th.min, gteField: th.gteField || null });
       return;
     }
     out.groups.push({ stratId: stratId, lbKey: lbKey, gate: gate.color, field: th.field, min: th.min,
-      qualifiedCount: qualified.length, hiddenTies: hiddenTies, candidates: shown });
+      gteField: th.gteField || null, lbSize: rows.length,
+      qualifiedCount: qualified.length, hiddenQualified: qualified.length - shown.length,
+      hiddenTies: hiddenTies, candidates: shown });
   });
 
   out.groups.sort(function(a, b) {
@@ -26646,7 +26682,8 @@ var BEST_OPP_ERROR_LABELS = {
   MISSING_STRATEGY_ID: 'Fehlende Strategie-ID',
   UNKNOWN_STRATEGY_ID: 'Unbekannte Strategie-ID',
   MISSING_SCORE:       'Fehlender Strategie-Score',
-  MISSING_GATE:        'Fehlende Gate-Information'
+  MISSING_GATE:        'Fehlende Gate-Information',
+  GATE_DATA_BASIS_UNVERIFIED: 'Datenbasis von Gate und Kandidaten nicht nachweislich identisch'
 };
 
 function _bestOppStratLabel(stratId) {
@@ -26680,7 +26717,7 @@ function _bestOppSkippedHtml(sel) {
       + sel.skipped.map(function(s) {
           return _bestOppEsc(_bestOppStratLabel(s.stratId)) + ' (' + _bestOppEsc(BEST_OPP_REASON_LABELS[s.reason] || s.reason)
             + (s.reason === 'GATE_NOT_GREEN' ? ': ' + _bestOppEsc(s.gate) : '')
-            + (s.reason === 'BELOW_THRESHOLD' ? ': ' + _bestOppEsc(s.field) + ' ≥ ' + s.min : '') + ')';
+            + (s.reason === 'BELOW_THRESHOLD' ? ': ' + _bestOppEsc(s.field) + ' ≥ ' + s.min + (s.gteField ? ' und ≥ ' + _bestOppEsc(s.gteField) : '') : '') + ')';
         }).join(' · ')
       + '</div>');
   }
@@ -26718,7 +26755,8 @@ async function runBestOpportunityKI() {
   var hasKoPrompts = (typeof KoPrompts !== 'undefined' && KoPrompts.get && KoPrompts.stratFromLb);
   var sel = selectBestOpportunities(lbs, gates, hasKoPrompts ? KoPrompts.stratFromLb : null, {
     knownStrategies: (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_ORDER) || null,
-    strategyOrder:   (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_ORDER) || []
+    strategyOrder:   (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_ORDER) || [],
+    gateDataBasisVerified: _gateDataBasisVerified()
   });
 
   var vix = _getVixRobust ? _getVixRobust() : '-';
@@ -26730,7 +26768,10 @@ async function runBestOpportunityKI() {
     + '</div>';
 
   if (sel.status === 'ERROR') {
-    _bestOppOpenModal(header + '<div style="font-size:12px;color:var(--red);font-weight:600">Auswahl nicht möglich (Fehlerzustand)</div>' + _bestOppSkippedHtml(sel));
+    var _lockedMsg = sel.errors.some(function(e){ return e.code === 'GATE_DATA_BASIS_UNVERIFIED'; })
+      ? '<div style="font-size:11px;color:var(--text3);margin-top:.25rem">Die Funktion ist gesperrt, bis nachgewiesen ist, dass Strategie-Gate und Kandidaten aus derselben Datenbasis stammen. Es wird keine Auswahl getroffen und keine KI-Analyse erstellt.</div>'
+      : '';
+    _bestOppOpenModal(header + '<div style="font-size:12px;color:var(--red);font-weight:600">Auswahl nicht möglich (Fehlerzustand)</div>' + _lockedMsg + _bestOppSkippedHtml(sel));
     if (statusEl) statusEl.textContent = 'Fehlerzustand: ' + sel.errors.map(function(e){ return e.code; }).filter(function(c, i, a){ return a.indexOf(c) === i; }).join(', ');
     console.warn('[BestOpportunityKI] ERROR', sel.errors);
     return;
@@ -26762,7 +26803,10 @@ async function runBestOpportunityKI() {
     var auswahl = 'AUSWAHL (deterministisch im Code festgelegt, verbindlich):\n'
       + 'Strategie: ' + g.stratId + ' · Strategie-Gate: ' + g.gate + ' (nur Auswahlberechtigung, keine Kauf- oder Handelsfreigabe)'
       + ' · Rangfolge nach Strategie-Score ' + g.field + ' (Mindestschwelle ' + g.min + ')'
-      + ' · ' + g.qualifiedCount + ' Titel des Leaderboards über der Schwelle, angezeigt ' + g.candidates.length
+      + (g.gteField ? ' und ' + g.field + ' ≥ ' + g.gteField + ' (Richtung laut Aggregator)' : '')
+      + ' · Auswahl nur innerhalb der Top ' + g.lbSize + ' des Leaderboards, keine Aussage über das gesamte Universum'
+      + ' · ' + g.qualifiedCount + ' davon über der Schwelle, angezeigt ' + g.candidates.length + ' (Darstellungsbegrenzung)'
+      + (g.hiddenQualified ? ' · ' + g.hiddenQualified + ' weitere qualifizierte Titel nicht angezeigt' : '')
       + (g.hiddenTies ? ' · ' + g.hiddenTies + ' weitere Titel mit gleichem Score wie der letzte angezeigte nicht aufgeführt' : '')
       + '\n' + lines
       + '\n\nVORGABEN ZUR AUSWAHL: Kandidatenmenge und Reihenfolge sind verbindlich. Keine Kandidaten hinzufügen, entfernen, ersetzen oder umsortieren; '
@@ -26792,7 +26836,7 @@ async function runBestOpportunityKI() {
     sections.push('<div style="margin-bottom:1rem">'
       + '<div style="font-size:12px;font-weight:700;margin-bottom:.25rem">' + _bestOppEsc(label)
       + ' <span style="font-size:10px;font-weight:400;color:var(--green)">● Gate grün</span>'
-      + ' <span style="font-size:10px;font-weight:400;color:var(--text3)">· ' + _bestOppEsc(g.field) + ' ≥ ' + g.min + ' · ' + g.qualifiedCount + ' im Leaderboard über Schwelle</span></div>'
+      + ' <span style="font-size:10px;font-weight:400;color:var(--text3)">· ' + _bestOppEsc(g.field) + ' ≥ ' + g.min + (g.gteField ? ' und ≥ ' + _bestOppEsc(g.gteField) : '') + ' · Top ' + g.lbSize + ' des Leaderboards: ' + g.qualifiedCount + ' über Schwelle</span></div>'
       + '<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:.5rem">'
       + g.candidates.map(function(c) {
           return '<div style="display:flex;align-items:center;gap:8px;padding:5px 8px;background:var(--bg2);border-radius:8px;border:0.5px solid var(--border)">'
@@ -26802,7 +26846,9 @@ async function runBestOpportunityKI() {
             + '<span style="font-size:11px;font-weight:700">' + _bestOppEsc(g.field) + ' ' + c.score + '</span>'
             + '</div>';
         }).join('')
-      + (g.hiddenTies ? '<div style="font-size:10px;color:var(--text3)">+ ' + g.hiddenTies + ' weitere mit gleichem Score nicht angezeigt</div>' : '')
+      + (g.hiddenQualified ? '<div style="font-size:10px;color:var(--text3)">+ ' + g.hiddenQualified + ' weitere qualifizierte Titel nicht angezeigt (Darstellungsbegrenzung ' + BEST_OPP_MAX_PER_STRATEGY + ')'
+          + (g.hiddenTies ? ', davon ' + g.hiddenTies + ' mit gleichem Score wie der letzte angezeigte' : '') + '</div>' : '')
+      + '<div style="font-size:10px;color:var(--text3)">Auswahl nur innerhalb der Top ' + g.lbSize + ' des Leaderboards — keine Aussage über das gesamte Universum.</div>'
       + '</div>'
       + (warn ? '<div style="font-size:11px;color:var(--amber);margin-bottom:.25rem">' + _bestOppEsc(warn) + '</div>' : '')
       + (text ? '<div style="font-size:12px;color:var(--text2);white-space:pre-wrap;line-height:1.6">' + text + '</div>' : '')
