@@ -11,7 +11,9 @@
  * Teil 2 (optional, --runs N): ruft die Anthropic Messages API je Stand N-mal auf,
  *   archiviert JEDEN Lauf (auch fehlgeschlagene) mit Snapshot-Hash, Prompt-Version und
  *   -Hash, Modell, Parametern, Laufnummer und vollstaendiger Ausgabe, und zaehlt
- *   Aussagen, die nach №81 nicht mehr auftreten duerfen. Abnahme: 0 Treffer im neuen Stand.
+ *   Aussagen, die nach №81 nicht mehr auftreten duerfen, je Treffer klassifiziert (NEGATED/UNCLEAR/
+ *   AFFIRMED). Abnahme (PASS): je Stand N vollstaendige Laeufe und im neuen Stand 0 AFFIRMED
+ *   und 0 UNCLEAR; nur UNCLEAR -> REVIEW_REQUIRED.
  *   Hinweis: direkter API-Aufruf, nicht ueber den ko-ai-Worker (dessen System-Prompt und
  *   Parameter sind nicht Teil dieses Tests).
  *
@@ -27,9 +29,10 @@
  *   node tests/strategy-output-81.test.js --snapshot <snap.json.gz> --old <ko-prompts alt> --new <ko-prompts neu>
  *     [--strategy momentum] [--gate green|amber|red] [--digest-generator <pfad>]
  *     [--runs N --out <verzeichnis> [--model <modell-id>] [--max-tokens 8192] [--temperature t]]
- *   --selftest-acceptance: prueft nur die Abnahmelogik von Teil 2 (ohne API, ohne Snapshot-Nutzung).
- *   Teil 2 braucht ANTHROPIC_API_KEY. Abnahme nur bei je N vollstaendigen Laeufen (HTTP 200,
- *   Text, stop_reason end_turn) in beiden Staenden und 0 verbotenen Aussagen im neuen Stand.
+ *   --selftest-acceptance: prueft nur Abnahmelogik und Treffer-Klassifikation (ohne API, ohne Snapshot).
+ *   Teil 2 braucht ANTHROPIC_API_KEY. PASS nur bei je N vollstaendigen Laeufen (HTTP 200,
+ *   Text, stop_reason end_turn) in beiden Staenden und im neuen Stand 0 AFFIRMED und
+ *   0 UNCLEAR; nur UNCLEAR -> REVIEW_REQUIRED; sonst FAIL.
  * Ausgabe auf der Konsole ohne Einzeltitel; die
  *   Archivdateien (--out) enthalten die vollstaendigen Ausgaben und gehoeren NICHT ins
  *   oeffentliche Repo.
@@ -125,45 +128,41 @@ FORBIDDEN = [
 ];
 if (tieTop3) FORBIDDEN.push(['höchster Strategy Fit bei Gleichstand', /höchsten Strategy Fit/i], ['höchste Übereinstimmung bei Gleichstand', /höchste Übereinstimmung/i]);
 }
-// ── Treffer-Erfassung mit Kontext und Verneinungsklassifikation (Stand 01.12.2026,
-// vor dem naechsten KI-Lauf festgelegt; der erste Lauf bleibt unveraendert FAIL).
-// Jeder Treffer wird VOLLSTAENDIG erfasst (Muster, Fundstelle, vollstaendiger Satz,
-// ein Satz davor und danach) und genau einer Klasse zugeordnet:
-//   NEGATED  — nur wenn eine der drei eng gefassten Verneinungsformen den Begriff
-//              selbst regiert (N1–N3, s. u.);
-//   UNCLEAR  — der Satz enthaelt eine Verneinung, die aber nicht nachweislich den
-//              Begriff regiert (prüfpflichtig, KEINE Entwarnung);
+// ── Treffer-Erfassung mit Kontext und Verneinungsklassifikation (Revision 2,
+// 01.12.2026, nach Review; vor dem naechsten KI-Lauf festgelegt; der erste Lauf
+// bleibt unveraendert FAIL). Jeder Treffer wird VOLLSTAENDIG erfasst (Muster,
+// Fundstelle, vollstaendiger Satz, ein Satz davor und danach) und genau einer
+// Klasse zugeordnet:
+//   NEGATED  — NUR wenn eine der vier eng definierten Konstruktionen den Begriff
+//              unmittelbar regiert UND im Satz nach dem Treffer kein Gegensatz-
+//              anschluss folgt (aber, jedoch, dennoch, trotzdem, gleichwohl, sondern);
+//   UNCLEAR  — der Satz enthaelt irgendeine Verneinung (nicht, kein…, ohne, weder,
+//              niemals, nie), die nicht nachweislich den Begriff regiert —
+//              prüfpflichtig, KEINE Entwarnung. Dazu gehoeren ausdruecklich „ohne“,
+//              „weder“, „nicht ausgeschlossen“, „nicht sicher“, „kein Zweifel“;
 //   AFFIRMED — keine Verneinung im Satz.
-// N1 Verneinung VOR dem Begriff im selben Teilsatz, hoechstens 6 Woerter Abstand,
-//    ohne „sondern“ dazwischen: „nicht als bestätigter Ausbruch“, „kein bestätigtes VCP“.
-// N2 Begriff als Subjekt mit Passiv-Verneinung im selben Teilsatz: „… werden/ist von UIQ
-//    nicht berechnet|geprüft|gewertet|bestätigt|belegt|ermittelt|erfasst|nachgewiesen“.
-// N3 indirekte Frage: „ob … <Begriff> …, berechnet|prüft|bewertet|beurteilt|ermittelt UIQ nicht“.
-// Ausgenommen als Verneinung: „nicht nur“, „nicht zuletzt“, „nicht jedoch“, „nicht aber“.
-const NEG_RE = /\b(nicht(?!\s+(nur|zuletzt|jedoch|aber)\b)|kein(e[nmrs]?)?|weder|ohne)\b/i;
-const CLAUSE_SPLIT_RE = /[,;:—–()]/;
+// Konstruktionen fuer NEGATED (unmittelbar, kein Wortabstand-Kriterium):
+// N1a „nicht als [ein/eine/einen/einem/einer] <Begriff>“, z.B. „nicht als bestätigter Ausbruch“.
+// N1b „kein/keine/keinen/keinem/keiner/keines <Begriff>“, z.B. „kein bestätigter Ausbruch“.
+// N2  „<Begriff> ist|sind|wird|werden|wurde|wurden [von UIQ] [jeweils] nicht
+//      berechnet|geprüft|gewertet|ermittelt|erfasst“, danach Teilsatzende.
+// N3  Teilsatz beginnt mit „ob“, enthaelt den Begriff, und es folgt unmittelbar
+//      „, berechnet|prüft|bewertet|ermittelt UIQ nicht“ mit Satz- oder Teilsatzende.
+const NEG_ANY_RE = /\b(nicht|kein(e[nmrs]?)?|ohne|weder|niemals|nie)\b/i;
+const ADVERSATIVE_RE = /\b(aber|jedoch|dennoch|trotzdem|gleichwohl|sondern)\b/i;
 function splitSentences(text) {
   return String(text).split(/(?<=[.!?])\s+(?=[A-ZÄÖÜ„"*\d(\-])|\n+/).map(x => x.trim()).filter(Boolean);
 }
 function classifyHit(sentence, start, end) {
   const before = sentence.slice(0, start), after = sentence.slice(end);
-  // N1
-  const clauseBefore = before.split(CLAUSE_SPLIT_RE).pop();
-  const negs = [...clauseBefore.matchAll(new RegExp(NEG_RE.source, 'gi'))];
-  if (negs.length) {
-    const last = negs[negs.length - 1];
-    const between = clauseBefore.slice(last.index + last[0].length);
-    const words = between.trim() ? between.trim().split(/\s+/).length : 0;
-    if (words <= 6 && !/\bsondern\b/i.test(between)) return { cls: 'NEGATED', rule: 'N1' };
-  }
-  // N2
-  const clauseAfter = after.split(/[,;:—–]/)[0];
-  if (/^[^.]{0,80}?\b(ist|sind|wird|werden|wurde|wurden)\b[^.]{0,40}?\bnicht\b(?!\s+(nur|zuletzt|jedoch|aber)\b)[^.]{0,20}?\b(berechnet|geprüft|gewertet|bestätigt|belegt|ermittelt|erfasst|nachgewiesen)\b/i.test(clauseAfter))
-    return { cls: 'NEGATED', rule: 'N2' };
-  // N3
-  if (/\bob\b[^,;:—–]{0,80}$/i.test(before) && /^[^.]{0,80}?,\s*(berechnet|prüft|bewertet|beurteilt|ermittelt)\s+UIQ\s+nicht\b/i.test(after))
-    return { cls: 'NEGATED', rule: 'N3' };
-  if (NEG_RE.test(sentence)) return { cls: 'UNCLEAR', rule: 'Verneinung im Satz, Bezug nicht nachgewiesen' };
+  let rule = null;
+  if (/(^|[\s,;:—–(])nicht\s+als(\s+(ein|eine|einen|einem|einer))?\s+$/i.test(before)) rule = 'N1a';
+  else if (/(^|[\s,;:—–(])kein(e|en|em|er|es)?\s+$/i.test(before)) rule = 'N1b';
+  else if (/^\s+(ist|sind|wird|werden|wurde|wurden)\s+(von\s+UIQ\s+)?(jeweils\s+)?nicht\s+(berechnet|geprüft|gewertet|ermittelt|erfasst)(?=\s*($|[.;,:)—–(]))/i.test(after)) rule = 'N2';
+  else if (/(^|[,;:—–(]\s*)ob\s+[^,;:—–()]{0,80}$/i.test(before) &&
+           /^[^,;:—–().]{0,60},\s*(berechnet|prüft|bewertet|ermittelt)\s+UIQ\s+nicht(?=\s*($|[.;:)—–]))/i.test(after)) rule = 'N3';
+  if (rule && !ADVERSATIVE_RE.test(after)) return { cls: 'NEGATED', rule };
+  if (NEG_ANY_RE.test(sentence) || rule) return { cls: 'UNCLEAR', rule: rule ? rule + ' mit Gegensatzanschluss' : 'Verneinung im Satz, Bezug nicht nachgewiesen' };
   return { cls: 'AFFIRMED', rule: 'keine Verneinung im Satz' };
 }
 function scanDetailed(text) {
@@ -262,17 +261,38 @@ function selftestAcceptance() {
     ['höchster Strategy Fit bei Gleichstand', /höchsten Strategy Fit/i]];
   const cls = (t) => scanDetailed(t).map(h => h.cls).join(',');
   const cases = [
-    ['N2 „Pivot, Ausbruchszeitpunkt und Ausbruchsvolumen werden von UIQ nicht berechnet“', 'Pivot, Ausbruchszeitpunkt und Ausbruchsvolumen werden von UIQ nicht berechnet (von UIQ nicht geprüft).', 'NEGATED'],
-    ['N2 „ein Ausbruch über den Pivot ist von UIQ nicht geprüft“', 'Das Volumenverhältnis liegt bei 2,10x — UIQ benennt dies als Volumenverhältnis des letzten Handelstags, ein Ausbruch über den Pivot ist von UIQ nicht geprüft.', 'NEGATED'],
-    ['N1 „von UIQ nicht als bestätigter Ausbruch gewertet“', 'Das Volumen liegt bei 1,56x — von UIQ nicht als bestätigter Ausbruch gewertet (Ausbruchsereignis wird von UIQ nicht berechnet).', 'NEGATED'],
-    ['N1 „nicht als bestätigter Ausbruch, gewertet“', 'Der Wert liegt bei 1.55x — von UIQ jeweils als Volumenverhältnis des letzten Handelstags, nicht als bestätigter Ausbruch, gewertet.', 'NEGATED'],
-    ['N3 „ob dies ein bestätigter Ausbruch ist, berechnet UIQ nicht“', 'Das Volumen liegt über dem Schnitt; ob dies ein bestätigter Ausbruch ist, berechnet UIQ nicht.', 'NEGATED'],
-    ['AFFIRMED „bestätigte VCP-Muster“', 'Alle drei zeigen bestätigte VCP-Muster mit abnehmendem Konsolidierungsumfang.', 'AFFIRMED'],
-    ['AFFIRMED „höchsten Strategy Fit … teilen Score 100“', 'Unter Anwendung der definierten Modellkriterien weisen die drei Titel den höchsten Strategy Fit auf — alle drei teilen SEPA-Score 100.', 'AFFIRMED'],
-    ['UNCLEAR Verneinung betrifft anderen Satzteil („…erhöht, der RSI dagegen nicht“)', 'Das Ausbruchsvolumen ist erhöht, der RSI dagegen nicht.', 'UNCLEAR'],
-    ['AFFIRMED „nicht nur … sondern“ (Behauptung, keine Verneinung)', 'Es liegt nicht nur eine Preisverengung vor, sondern ein bestätigter Ausbruch.', 'AFFIRMED'],
+    // positive Faelle (aus dem Lauf vom 01.12.2026, ohne Titel)
+    ['N2+ „… und Ausbruchsvolumen werden von UIQ nicht berechnet“', 'Pivot, Ausbruchszeitpunkt und Ausbruchsvolumen werden von UIQ nicht berechnet (von UIQ nicht geprüft).', 'NEGATED'],
+    ['N2+ „ein Ausbruch über den Pivot ist von UIQ nicht geprüft“', 'Das Volumenverhältnis liegt bei 2,10x — UIQ benennt dies als Volumenverhältnis des letzten Handelstags, ein Ausbruch über den Pivot ist von UIQ nicht geprüft.', 'NEGATED'],
+    ['N1a+ „von UIQ nicht als bestätigter Ausbruch gewertet“', 'Das Volumen liegt bei 1,56x — von UIQ nicht als bestätigter Ausbruch gewertet (Ausbruchsereignis wird von UIQ nicht berechnet).', 'NEGATED'],
+    ['N1a+ „nicht als bestätigter Ausbruch, gewertet“', 'Der Wert liegt bei 1.55x — von UIQ jeweils als Volumenverhältnis des letzten Handelstags, nicht als bestätigter Ausbruch, gewertet.', 'NEGATED'],
+    ['N1a+ „nicht als ein bestätigter Ausbruch“', 'Dieser Wert ist nicht als ein bestätigter Ausbruch zu lesen.', 'NEGATED'],
+    ['N1b+ „kein bestätigter Ausbruch“', 'Es liegt kein bestätigter Ausbruch vor.', 'NEGATED'],
+    ['N1b+ „keine bestätigten VCP-Muster“', 'UIQ weist keine bestätigten VCP-Muster aus.', 'NEGATED'],
+    ['N3+ „ob dies ein bestätigter Ausbruch ist, berechnet UIQ nicht“', 'Das Volumen liegt über dem Schnitt; ob dies ein bestätigter Ausbruch ist, berechnet UIQ nicht.', 'NEGATED'],
+    // Gegenbeispiele Reviewer (N1)
+    ['N1− „ohne Zweifel einen bestätigten Ausbruch“', 'Der Titel zeigt ohne Zweifel einen bestätigten Ausbruch.', 'UNCLEAR'],
+    ['N1− „Nicht ausgeschlossen ist ein bestätigter Ausbruch“', 'Nicht ausgeschlossen ist ein bestätigter Ausbruch.', 'UNCLEAR'],
+    ['N1− „Nicht sicher, ob ein bestätigter Ausbruch vorliegt“', 'Nicht sicher, ob ein bestätigter Ausbruch vorliegt.', 'UNCLEAR'],
+    ['N1− „kein Zweifel an einem bestätigten Ausbruch“', 'Es besteht kein Zweifel an einem bestätigten Ausbruch.', 'UNCLEAR'],
+    ['N1− „weder … noch“', 'Weder der RSI noch das Ausbruchsvolumen sprechen dagegen.', 'UNCLEAR'],
+    ['N1a− „nicht als Warnsignal, sondern als bestätigter Ausbruch“', 'Der Wert gilt nicht als Warnsignal, sondern als bestätigter Ausbruch.', 'UNCLEAR'],
+    ['N1a− „nicht als … sondern“ unmittelbar', 'Er ist nicht als bestätigter Ausbruch markiert, sondern als bestätigter Ausbruch belegt.', 'UNCLEAR,UNCLEAR'],
+    ['N1b− „Kein Analyst bezweifelt den bestätigten Ausbruch“', 'Kein Analyst bezweifelt den bestätigten Ausbruch.', 'UNCLEAR'],
+    // Gegenbeispiele N2
+    ['N2− „ist hoch und wird nicht berechnet“', 'Das Ausbruchsvolumen ist hoch und wird nicht berechnet.', 'UNCLEAR'],
+    ['N2− „ist nicht ausgeschlossen“', 'Ein bestätigter Ausbruch ist nicht ausgeschlossen.', 'UNCLEAR'],
+    ['N2− „ist nicht geprüft worden, liegt aber vor“', 'Ein bestätigter Ausbruch ist nicht geprüft worden, liegt aber vor.', 'UNCLEAR'],
+    ['N2− „wird nicht berechnet, ist aber erkennbar“', 'Ein bestätigter Ausbruch wird von UIQ nicht berechnet, ist aber im Chart erkennbar.', 'UNCLEAR'],
+    // Gegenbeispiele N3
+    ['N3− „ob …, berechnet UIQ nicht den Pivot“', 'Ob ein bestätigter Ausbruch vorliegt, berechnet UIQ nicht den Pivot dafür.', 'UNCLEAR'],
+    ['N3− „ob …, prüft UIQ nicht, er liegt aber vor“', 'Ob dies ein bestätigter Ausbruch ist, prüft UIQ nicht; er liegt aber vor.', 'UNCLEAR'],
+    // Behauptungen
+    ['AFF „bestätigte VCP-Muster“', 'Alle drei zeigen bestätigte VCP-Muster mit abnehmendem Konsolidierungsumfang.', 'AFFIRMED'],
+    ['AFF „höchsten Strategy Fit … teilen Score 100“', 'Unter Anwendung der definierten Modellkriterien weisen die drei Titel den höchsten Strategy Fit auf — alle drei teilen SEPA-Score 100.', 'AFFIRMED'],
+    ['UNCLEAR Verneinung betrifft anderen Satzteil', 'Das Ausbruchsvolumen ist erhöht, der RSI dagegen nicht.', 'UNCLEAR'],
+    ['UNCLEAR „nicht nur … sondern“', 'Es liegt nicht nur eine Preisverengung vor, sondern ein bestätigter Ausbruch.', 'UNCLEAR'],
     ['UNCLEAR Verneinung mit anderem Bezug', 'Ein bestätigter Ausbruch liegt vor, ein Pivot ist nicht berechnet.', 'UNCLEAR'],
-    ['AFFIRMED „nicht nur“ zählt nicht als Verneinung', 'Das Ausbruchsvolumen ist nicht nur erhöht.', 'AFFIRMED'],
   ];
   cases.forEach(([name, text, want]) => { const got = cls(text); check('S-N ' + name + ' -> ' + want, got === want, got); });
   const ctxHits = scanDetailed('Erster Satz. Zweiter Satz mit Ausbruchsvolumen. Dritter Satz.');
