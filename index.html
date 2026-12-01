@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261003-v516">          
+<meta name="version" content="20261201-v517">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -22,10 +22,25 @@
      4. kvDataToTickerData() — Scanner-Tab-Live-Scan-Pfad;
      5. topResults.push() in openKiBriefing() — Scanner-Tab-KI-Briefing;
      6. buildParameterPool() — gemeinsamer Pool-Builder;
-     7. runAlphaLbKI()s tickerLines-Bauschleife — Alpha-Desk-eigener Pfad.
+     7. _alphaTickerLine() — Alpha-Desk-eigener Pfad (seit v517 gemeinsam fuer
+        runAlphaLbKI() und runBestOpportunityKI(); vorher tickerLines-Schleife
+        in runAlphaLbKI()).
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v517: SUITE №80 Alpha Desk „Beste Chancen“ (01.12.2026, Prüf-Branch impl-80-beste-chancen,
+           Spezifikation SUITE.md №80 A1–A9, abgenommen 01.12.2026). runBestOpportunityKI() neu:
+           deterministische Auswahl im Code (selectBestOpportunities(), reine Funktion) statt
+           gemeinsamer Top-5 nach Composite-Score; nur Strategien mit gruenem Gate (Gelb gesperrt);
+           Rangfolge je Strategie nach Strategie-Score ueber der Master-Shortlist-Schwelle
+           (BEST_OPP_THRESHOLDS, nicht neu optimiert), Gleichstand nach Symbol; getrennte
+           Darstellung je Strategie; NO_QUALIFIED_OPPORTUNITY als regulaeres Ergebnis;
+           unterscheidbare Fehlerzustaende (MISSING_STRATEGY_ID, UNKNOWN_STRATEGY_ID,
+           MISSING_SCORE, MISSING_GATE, NO_LEADERBOARD_DATA) statt Momentum-Fallback; Prompt je
+           Strategie ueber KoPrompts.get() (IVP/HVP getrennt) mit verbindlicher Auswahl;
+           A9-Kontrolle bestOppForeignTickers(). Kandidaten-Zeilenbau aus runAlphaLbKI() in
+           _alphaTickerLine() herausgeloest (Ausgabe von runAlphaLbKI() unveraendert).
+           Keine Aenderung an Scoring, Gates, Aggregator, Track Record, ko-modules.
      v516: Options-Desk: Herkunftshinweis an der EIC-Zeile (03.10.2026, SUITE №72 /
            P1 #5, Befund 03.10.2026 im Befundregister). Unter "EIC: Strike ~$ ... Praemie ~ ...%"
            steht jetzt "Modellschätzung ohne Optionsdaten (Eingabe: Kurs, HVP, Strategie).".
@@ -3912,7 +3927,7 @@ background:var(--bg3);color:var(--text2)">↓ Bear</button>
     <div style="margin-bottom:.5rem">
       <button onclick="runBestOpportunityKI()" id="alpha-best-opp-btn"
         style="font-size:11px;padding:5px 12px;border-radius:8px;border:1px solid #818cf8;background:linear-gradient(135deg,rgba(129,140,248,0.15),rgba(168,85,247,0.15));color:#818cf8;cursor:pointer;font-weight:600">
-        🎯 Beste Chance über alle Strategien finden
+        🎯 Beste Chancen je freigegebener Strategie
       </button>
       <span id="alpha-best-opp-status" style="font-size:11px;color:var(--text3);margin-left:.5rem"></span>
     </div>
@@ -26472,101 +26487,416 @@ function switchAlphaLB(btn, key) {
   }
 }
 
+// ── SUITE №80: Alpha Desk „Beste Chancen“ — deterministische Auswahl (v517) ──
+// Spezifikation: UIQ-Suite SUITE.md №80 (abgenommen 01.12.2026, A1–A9).
+// Die Kandidatenauswahl erfolgt vollstaendig hier im Code (A9). Die KI
+// erhaelt die festgelegte Liste nur noch zur Erlaeuterung.
+//
+// A4 — Mindestschwellen: Ist-Stand der Master-Shortlist in
+// ko-aggregator/market_aggregator.py build_leaderboards() (Z. 6078–6105,
+// Stand 01.12.2026), angewandt auf die unveraenderten Strategie-Felder (nicht
+// auf den regimegewichteten masterScore). NICHT neu optimiert. breakdown:
+// abgeleitet aus bestShort ≥ 55 (bestShort = max(sBreakdown, sFading)).
+// Strategien ohne Eintrag hier haben keine dokumentierte Schwelle und liefern
+// bis zur Klaerung keine qualifizierten Kandidaten (Ergebnis, kein Fehler).
+var BEST_OPP_THRESHOLDS = {
+  meanrev:      { field: 'sMrLong',    min: 45 },
+  momentum:     { field: 'sMinervini', min: 75 },
+  swing:        { field: 'sSwing',     min: 70 },
+  fading_short: { field: 'sFading',    min: 70 },
+  breakdown:    { field: 'sBreakdown', min: 55 }
+};
+// Vorgesehene Kandidatenzahl je freigegebener Strategie (A9).
+var BEST_OPP_MAX_PER_STRATEGY = 5;
+
 /**
- * Phase 0.5 Arbeitspaket E Punkt 4 (15.07.2026): "'KI-basierte Markt-
- * Einschätzung'-Button liefert vielversprechendste Ticker × vielversprechendste
- * Strategie." Durchsucht ALLE Leaderboards (nicht nur das gerade aktive Tab)
- * nach dem hoechsten Score, unabhaengig von der Strategie — beantwortet direkt
- * "was ist heute die beste Chance?", ohne dass der Nutzer erst durch alle 10
- * Leaderboard-Tabs klicken muss. Ergaenzt runAlphaLbKI() (strategie-spezifisch),
- * ersetzt es nicht.
+ * Reine Funktion (keine DOM-/Netz-Zugriffe), testbar unter Node.
+ * @param leaderboards   Objekt lbKey -> Array von Leaderboard-Zeilen
+ * @param gateStrategies Objekt stratId -> { color: 'green'|'amber'|'red', ... }
+ *                       (window._lastMseResult.strategies, MCM-finale Gates)
+ * @param stratFromLb    Funktion lbKey -> stratId (KoPrompts.stratFromLb)
+ * @param opts           { thresholds, maxPerStrategy, knownStrategies[], strategyOrder[] }
+ * @returns { status: 'OK'|'NO_QUALIFIED_OPPORTUNITY'|'ERROR', groups, skipped, errors }
+ *
+ * status: OK = mindestens eine freigegebene Strategie mit Kandidaten;
+ * NO_QUALIFIED_OPPORTUNITY = regulaeres Ergebnis ohne Fehler und ohne
+ * Kandidaten (A5); ERROR = keine Kandidaten UND mindestens ein Fehlerzustand
+ * (dann ist „kein Kandidat“ nicht belegt). Fehler werden auch bei OK
+ * zurueckgegeben und angezeigt (A7).
+ */
+function selectBestOpportunities(leaderboards, gateStrategies, stratFromLb, opts) {
+  var o = opts || {};
+  var thresholds = o.thresholds || BEST_OPP_THRESHOLDS;
+  var maxN = o.maxPerStrategy || BEST_OPP_MAX_PER_STRATEGY;
+  var known = o.knownStrategies || null;
+  var order = o.strategyOrder || [];
+  var out = { status: 'ERROR', groups: [], skipped: [], errors: [] };
+
+  if (!leaderboards || typeof leaderboards !== 'object' || !Object.keys(leaderboards).length) {
+    out.errors.push({ code: 'NO_LEADERBOARD_DATA', detail: 'Keine Leaderboard-Daten geladen' });
+    return out;
+  }
+  if (!gateStrategies || typeof gateStrategies !== 'object' || !Object.keys(gateStrategies).length) {
+    out.errors.push({ code: 'MISSING_GATE', detail: 'Strategie-Gates nicht verfuegbar' });
+    return out;
+  }
+  if (typeof stratFromLb !== 'function') {
+    out.errors.push({ code: 'MISSING_STRATEGY_ID', detail: 'Strategie-Zuordnung (stratFromLb) nicht verfuegbar' });
+    return out;
+  }
+
+  Object.keys(leaderboards).sort().forEach(function(lbKey) {
+    var rows = leaderboards[lbKey] || [];
+    var stratId = (lbKey && String(lbKey).trim()) ? stratFromLb(lbKey) : null;
+    if (stratId === null || stratId === undefined || stratId === '') {
+      out.errors.push({ code: 'MISSING_STRATEGY_ID', lbKey: lbKey, detail: 'Keine Strategie-ID fuer Leaderboard' });
+      return;
+    }
+    if (known && known.indexOf(stratId) === -1) {
+      out.errors.push({ code: 'UNKNOWN_STRATEGY_ID', lbKey: lbKey, stratId: stratId, detail: 'Strategie-ID unbekannt' });
+      return;
+    }
+    var gate = gateStrategies[stratId];
+    if (!gate || typeof gate.color !== 'string' || !gate.color) {
+      out.errors.push({ code: 'MISSING_GATE', lbKey: lbKey, stratId: stratId, detail: 'Kein Gate-Status fuer Strategie' });
+      return;
+    }
+    if (gate.color !== 'green') {   // A3: nur Gruen; Gelb gesperrt bis definiert
+      out.skipped.push({ lbKey: lbKey, stratId: stratId, reason: 'GATE_NOT_GREEN', gate: gate.color });
+      return;
+    }
+    var th = thresholds[stratId];
+    if (!th) {                      // A4: keine dokumentierte Schwelle
+      out.skipped.push({ lbKey: lbKey, stratId: stratId, reason: 'NO_DOCUMENTED_THRESHOLD', gate: gate.color });
+      return;
+    }
+    var qualified = [];
+    rows.forEach(function(r) {
+      var v = r ? r[th.field] : undefined;
+      if (v === null || v === undefined || typeof v !== 'number' || !isFinite(v)) {
+        out.errors.push({ code: 'MISSING_SCORE', lbKey: lbKey, stratId: stratId,
+          sym: r && (r.sym || r.ticker) || '?', detail: 'Strategie-Score ' + th.field + ' fehlt' });
+        return;
+      }
+      if (v >= th.min) qualified.push({ sym: String(r.sym || r.ticker || '?'), score: v, row: r });
+    });
+    // A1/A9: Rangfolge nach Strategie-Score; Gleichstand reproduzierbar nach Symbol
+    qualified.sort(function(a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.sym < b.sym ? -1 : (a.sym > b.sym ? 1 : 0);
+    });
+    var shown = qualified.slice(0, maxN);
+    shown.forEach(function(c, idx) {
+      c.rank = idx + 1;
+      c.tieCount = qualified.filter(function(q) { return q.score === c.score; }).length;
+    });
+    var last = shown.length ? shown[shown.length - 1].score : null;
+    var hiddenTies = (last === null) ? 0 : qualified.slice(maxN).filter(function(q) { return q.score === last; }).length;
+    if (!shown.length) {
+      out.skipped.push({ lbKey: lbKey, stratId: stratId, reason: 'BELOW_THRESHOLD', gate: gate.color,
+        field: th.field, min: th.min });
+      return;
+    }
+    out.groups.push({ stratId: stratId, lbKey: lbKey, gate: gate.color, field: th.field, min: th.min,
+      qualifiedCount: qualified.length, hiddenTies: hiddenTies, candidates: shown });
+  });
+
+  out.groups.sort(function(a, b) {
+    var ia = order.indexOf(a.stratId), ib = order.indexOf(b.stratId);
+    ia = ia === -1 ? 999 : ia; ib = ib === -1 ? 999 : ib;
+    if (ia !== ib) return ia - ib;
+    return a.stratId < b.stratId ? -1 : (a.stratId > b.stratId ? 1 : 0);
+  });
+  if (out.groups.length) out.status = 'OK';
+  else if (out.errors.length) out.status = 'ERROR';
+  else out.status = 'NO_QUALIFIED_OPPORTUNITY';
+  return out;
+}
+
+/**
+ * A9-Kontrolle: Titel aus dem Universum, die im KI-Text vorkommen, aber nicht
+ * zur festgelegten Auswahl gehoeren. Reine Funktion. Liefert sortierte Liste.
+ */
+function bestOppForeignTickers(text, selectedSyms, universeSyms) {
+  if (!text) return [];
+  var sel = {}, uni = {}, found = {};
+  (selectedSyms || []).forEach(function(s) { sel[s] = true; });
+  (universeSyms || []).forEach(function(s) { uni[s] = true; });
+  var re = /(^|[^A-Za-z0-9.])([A-Z][A-Z0-9]{0,5}(?:\.[A-Z]{1,3})?)(?=$|[^A-Za-z0-9])/g, m;
+  while ((m = re.exec(String(text))) !== null) {
+    var tok = m[2];
+    if (uni[tok] && !sel[tok]) found[tok] = true;
+  }
+  return Object.keys(found).sort();
+}
+
+function _bestOppEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+var BEST_OPP_REASON_LABELS = {
+  GATE_NOT_GREEN:          'Gate nicht grün',
+  NO_DOCUMENTED_THRESHOLD: 'keine dokumentierte Mindestschwelle',
+  BELOW_THRESHOLD:         'kein Titel über der Mindestschwelle'
+};
+var BEST_OPP_ERROR_LABELS = {
+  NO_LEADERBOARD_DATA: 'Keine Leaderboard-Daten',
+  MISSING_STRATEGY_ID: 'Fehlende Strategie-ID',
+  UNKNOWN_STRATEGY_ID: 'Unbekannte Strategie-ID',
+  MISSING_SCORE:       'Fehlender Strategie-Score',
+  MISSING_GATE:        'Fehlende Gate-Information'
+};
+
+function _bestOppStratLabel(stratId) {
+  if (typeof KI_STRAT_CONFIG !== 'undefined' && KI_STRAT_CONFIG[stratId] && KI_STRAT_CONFIG[stratId].label) return KI_STRAT_CONFIG[stratId].label;
+  if (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_LABELS && KoMarketState.STRATEGY_LABELS[stratId]) return KoMarketState.STRATEGY_LABELS[stratId];
+  return stratId;
+}
+
+function _bestOppOpenModal(innerHtml) {
+  var _existingModal = document.getElementById('ki-modal');
+  if (_existingModal) _existingModal.remove();
+  var modal = document.createElement('div');
+  modal.id = 'ki-modal';
+  modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:9999;display:flex;align-items:flex-end;justify-content:center;padding:env(safe-area-inset-bottom)';
+  modal.innerHTML = '<div style="background:var(--bg);border-radius:16px;width:min(100%,680px);max-height:85vh;overflow-y:auto;padding:1.25rem;margin:auto 0 0">'
+    + innerHtml
+    + '<div style="padding:.75rem 0 0;margin-top:.75rem;border-top:0.5px solid var(--border);font-size:10px;color:var(--text3)">'
+    + 'Daten-Synthese · Keine Anlageberatung gem. §1 WpHG · Eigene Prüfung erforderlich<br>'
+    + 'Grünes Gate = Strategie für diese Auswahl berücksichtigt — keine Kauf- oder Handelsfreigabe<br>'
+    + 'Strategy Fit ≠ Gewinnwahrscheinlichkeit ≠ Anlageempfehlung'
+    + '</div></div>';
+  document.body.appendChild(modal);
+  modal.addEventListener('click', function(e){ if (e.target === modal) modal.remove(); });
+  return modal;
+}
+
+function _bestOppSkippedHtml(sel) {
+  var parts = [];
+  if (sel.skipped.length) {
+    parts.push('<div style="font-size:10px;color:var(--text3);margin-top:.5rem"><b>Nicht berücksichtigt:</b> '
+      + sel.skipped.map(function(s) {
+          return _bestOppEsc(_bestOppStratLabel(s.stratId)) + ' (' + _bestOppEsc(BEST_OPP_REASON_LABELS[s.reason] || s.reason)
+            + (s.reason === 'GATE_NOT_GREEN' ? ': ' + _bestOppEsc(s.gate) : '')
+            + (s.reason === 'BELOW_THRESHOLD' ? ': ' + _bestOppEsc(s.field) + ' ≥ ' + s.min : '') + ')';
+        }).join(' · ')
+      + '</div>');
+  }
+  if (sel.errors.length) {
+    parts.push('<div style="font-size:11px;color:var(--red);margin-top:.5rem;padding:6px 8px;border:0.5px solid var(--red);border-radius:8px">'
+      + '<b>Fehlerzustände (' + sel.errors.length + '):</b><br>'
+      + sel.errors.map(function(e) {
+          return _bestOppEsc(e.code) + ' — ' + _bestOppEsc(BEST_OPP_ERROR_LABELS[e.code] || e.code)
+            + (e.lbKey ? ' [' + _bestOppEsc(e.lbKey) + ']' : '')
+            + (e.sym ? ' ' + _bestOppEsc(e.sym) : '')
+            + (e.detail ? ': ' + _bestOppEsc(e.detail) : '');
+        }).join('<br>')
+      + '</div>');
+  }
+  return parts.join('');
+}
+
+/**
+ * Phase 0.5 Arbeitspaket E Punkt 4 (15.07.2026), NEU GEFASST v517 nach
+ * SUITE №80 (01.12.2026): Statt einer gemeinsamen Top-5 nach Composite-Score
+ * ueber alle Leaderboards werden je Strategie mit GRUENEM Gate die Kandidaten
+ * nach deren Strategie-Score ueber der dokumentierten Mindestschwelle
+ * deterministisch festgelegt (selectBestOpportunities()) und getrennt je
+ * Strategie dargestellt. Je Strategie ein Prompt ueber KoPrompts.get()
+ * (Guardrails, IVP/HVP getrennt). Kein stiller Fallback, kein erzwungener
+ * „staerkster Kandidat“, NO_QUALIFIED_OPPORTUNITY als regulaeres Ergebnis.
+ * Kein Digest-Cache: der Digest analysiert die Top-15 des Leaderboards, nicht
+ * die hier festgelegte Auswahl (A9).
  */
 async function runBestOpportunityKI() {
   if (!getAiToken()) { showKoToast('KI-Token nicht gesetzt'); return; }
   var statusEl = document.getElementById('alpha-best-opp-status');
-  var lbs = (_alphaData && _alphaData.leaderboards) || {};
-
-  // Top-5 über alle Leaderboards sammeln (statt nur Platz 1)
-  var allCandidates = [];
-  Object.keys(lbs).forEach(function(lbKey) {
-    (lbs[lbKey] || []).forEach(function(t) {
-      allCandidates.push({ ticker: t, lbKey: lbKey, score: t.score || t.compositeScore || 0 });
-    });
+  var lbs = (_alphaData && _alphaData.leaderboards) || null;
+  var gates = (window._lastMseResult && window._lastMseResult.strategies) || null;
+  var hasKoPrompts = (typeof KoPrompts !== 'undefined' && KoPrompts.get && KoPrompts.stratFromLb);
+  var sel = selectBestOpportunities(lbs, gates, hasKoPrompts ? KoPrompts.stratFromLb : null, {
+    knownStrategies: (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_ORDER) || null,
+    strategyOrder:   (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_ORDER) || []
   });
-  allCandidates.sort(function(a, b) { return b.score - a.score; });
-  var top5 = allCandidates.slice(0, 5);
-
-  if (!top5.length) { if (statusEl) statusEl.textContent = 'Keine Kandidaten geladen'; return; }
-
-  var best = top5[0].ticker;
-  var bestLbKey = top5[0].lbKey;
-  var strat = (typeof KoPrompts !== 'undefined' && KoPrompts.stratFromLb) ? (KoPrompts.stratFromLb(bestLbKey) || 'momentum') : 'momentum';
-  var stratCfg = (typeof KI_STRAT_CONFIG !== 'undefined') ? KI_STRAT_CONFIG[strat] : null;
-  if (!stratCfg) { if (statusEl) statusEl.textContent = 'Strategie-Config fehlt'; return; }
-
-  if (statusEl) statusEl.innerHTML = '<i class="ti ti-loader" style="animation:spin 1s linear infinite;display:inline-block"></i> Analysiere Top-5…';
 
   var vix = _getVixRobust ? _getVixRobust() : '-';
   var mseRegime = (typeof KoMarketState !== 'undefined' && KoMarketState._lastRegime) ? KoMarketState._lastRegime : '-';
+  var header = '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.75rem">'
+    + '<div><div style="font-size:13px;font-weight:700">🎯 Beste Chancen — je freigegebener Strategie</div>'
+    + '<div style="font-size:11px;color:var(--text3)">Regime: ' + _bestOppEsc(mseRegime) + ' · VIX: ' + _bestOppEsc(vix) + '</div></div>'
+    + '<button onclick="document.getElementById(\'ki-modal\').remove()" style="background:none;border:none;color:var(--text2);font-size:18px;cursor:pointer">&times;</button>'
+    + '</div>';
 
-  var candidateLines = top5.map(function(c, i) {
-    var t = c.ticker;
-    var lbStrat = (typeof KoPrompts !== 'undefined' && KoPrompts.stratFromLb) ? (KoPrompts.stratFromLb(c.lbKey) || c.lbKey) : c.lbKey;
-    var stratLabel = (typeof KI_STRAT_CONFIG !== 'undefined' && KI_STRAT_CONFIG[lbStrat]) ? KI_STRAT_CONFIG[lbStrat].label : c.lbKey;
-    return (i+1) + '. ' + (t.sym||t.ticker||'?')
-      + ' [' + stratLabel + ']'
-      + ' Score:' + (t.score||t.compositeScore||'-')
-      + ' Grade:' + (t.grade||'-')
-      + ' RSI:' + (t.rsi ? Math.round(t.rsi) : '-')
-      + ' Kurs:$' + (t.price||'-')
-      + (t.hvp ? ' HVP:' + t.hvp + '%' : '')
-      + (t.atr ? ' ATR:' + t.atr : '');
-  }).join('\n');
+  if (sel.status === 'ERROR') {
+    _bestOppOpenModal(header + '<div style="font-size:12px;color:var(--red);font-weight:600">Auswahl nicht möglich (Fehlerzustand)</div>' + _bestOppSkippedHtml(sel));
+    if (statusEl) statusEl.textContent = 'Fehlerzustand: ' + sel.errors.map(function(e){ return e.code; }).filter(function(c, i, a){ return a.indexOf(c) === i; }).join(', ');
+    console.warn('[BestOpportunityKI] ERROR', sel.errors);
+    return;
+  }
+  if (sel.status === 'NO_QUALIFIED_OPPORTUNITY') {
+    _bestOppOpenModal(header + '<div style="font-size:12px;font-weight:600">Heute kein qualifizierter Kandidat</div>'
+      + '<div style="font-size:11px;color:var(--text3);margin-top:.25rem">NO_QUALIFIED_OPPORTUNITY — keine Strategie mit grünem Gate hat einen Titel über ihrer dokumentierten Mindestschwelle. Es wird keine Ersatzauswahl getroffen.</div>'
+      + _bestOppSkippedHtml(sel));
+    if (statusEl) statusEl.textContent = 'Kein qualifizierter Kandidat (NO_QUALIFIED_OPPORTUNITY)';
+    return;
+  }
 
-  var ctx = 'MARKTKONTEXT:\\nVIX: ' + vix + '\\n' + _getMcmContextForPrompt()
-    + '\n\nTOP-5 KANDIDATEN ÜBER ALLE STRATEGIEN:\n' + candidateLines;
+  if (statusEl) statusEl.innerHTML = '<i class="ti ti-loader" style="animation:spin 1s linear infinite;display:inline-block"></i> Analysiere ' + sel.groups.length + ' Strategie(n)…';
   var isExpert = (typeof _expertModeActive !== 'undefined' && _expertModeActive && _eicUnlocked);
-  var prompt = getKiSystemPrompt('Beste Chancen über alle Strategien — Top-5') + '\n\nMESSWERTE:\n' + ctx
-    + '\n\nAnalysiere diese 5 Kandidaten aus verschiedenen Strategien. '
-    + 'Erkläre für jeden in 1-2 Sätzen: Warum ist dieser Titel heute interessant und welche Strategie passt? '
-    + 'Hebe am Ende den einen stärksten Kandidaten hervor und begründe die Wahl.';
-  try {
-    var result = await koAiCall('ki_briefing', prompt, isExpert);
-    var _existingModal = document.getElementById('ki-modal');
-    if (_existingModal) _existingModal.remove();
-    var modal = document.createElement('div');
-    modal.id = 'ki-modal';
-    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:9999;display:flex;align-items:flex-end;justify-content:center;padding:env(safe-area-inset-bottom)';
-    modal.innerHTML = '<div style="background:var(--bg);border-radius:16px;width:min(100%,680px);max-height:85vh;overflow-y:auto;padding:1.25rem;margin:auto 0 0">'
-      + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.75rem">'
-      + '<div><div style="font-size:13px;font-weight:700">🎯 Beste Chancen — Top-5 über alle Strategien</div>'
-      + '<div style="font-size:11px;color:var(--text3)">Regime: ' + mseRegime + ' · VIX: ' + vix + '</div></div>'
-      + '<button onclick="document.getElementById(\'ki-modal\').remove()" style="background:none;border:none;color:var(--text2);font-size:18px;cursor:pointer">&times;</button>'
-      + '</div>'
-      + '<div style="margin-bottom:.75rem;display:flex;flex-direction:column;gap:4px">'
-      + top5.map(function(c, i) {
-          var t = c.ticker;
-          var lbStrat = (typeof KoPrompts !== 'undefined' && KoPrompts.stratFromLb) ? (KoPrompts.stratFromLb(c.lbKey) || c.lbKey) : c.lbKey;
-          var stratLabel = (typeof KI_STRAT_CONFIG !== 'undefined' && KI_STRAT_CONFIG[lbStrat]) ? KI_STRAT_CONFIG[lbStrat].label : c.lbKey;
-          var scoreColor = (t.score||t.compositeScore||0) >= 70 ? 'var(--green)' : (t.score||t.compositeScore||0) >= 50 ? 'var(--amber)' : 'var(--red)';
-          return '<div style="display:flex;align-items:center;gap:8px;padding:5px 8px;background:var(--bg2);border-radius:8px;' + (i===0?'border:0.5px solid var(--accent)':'border:0.5px solid var(--border)') + '">'
-            + '<span style="font-size:11px;font-weight:700;min-width:18px;color:var(--text3)">' + (i+1) + '.</span>'
-            + '<span style="font-size:12px;font-weight:700;min-width:50px">' + (t.sym||t.ticker||'?') + '</span>'
-            + '<span style="font-size:10px;color:var(--text3);flex:1">' + stratLabel + '</span>'
-            + '<span style="font-size:11px;font-weight:700;color:' + scoreColor + '">Score ' + (t.score||t.compositeScore||'-') + '</span>'
-            + (i===0 ? '<span style="font-size:9px;padding:1px 6px;border-radius:4px;background:rgba(79,142,247,0.15);color:var(--accent)">⭐ Top</span>' : '')
+  var universe = {};
+  Object.keys(lbs).forEach(function(k) { (lbs[k] || []).forEach(function(r) { if (r && r.sym) universe[r.sym] = true; }); });
+  var universeSyms = Object.keys(universe);
+
+  var sections = [];
+  for (var gi = 0; gi < sel.groups.length; gi++) {
+    var g = sel.groups[gi];
+    var label = _bestOppStratLabel(g.stratId);
+    var syms = g.candidates.map(function(c) { return c.sym; });
+    var lines = g.candidates.map(function(c, i) {
+      return _alphaTickerLine(c.row, i, g.lbKey, { compositeLabel: 'Composite' })
+        + ' Strategie-Score(' + g.field + '):' + c.score
+        + (c.tieCount > 1 ? ' [gleichauf mit ' + (c.tieCount - 1) + ' weiteren]' : '');
+    }).join('\n');
+    var auswahl = 'AUSWAHL (deterministisch im Code festgelegt, verbindlich):\n'
+      + 'Strategie: ' + g.stratId + ' · Strategie-Gate: ' + g.gate + ' (nur Auswahlberechtigung, keine Kauf- oder Handelsfreigabe)'
+      + ' · Rangfolge nach Strategie-Score ' + g.field + ' (Mindestschwelle ' + g.min + ')'
+      + ' · ' + g.qualifiedCount + ' Titel des Leaderboards über der Schwelle, angezeigt ' + g.candidates.length
+      + (g.hiddenTies ? ' · ' + g.hiddenTies + ' weitere Titel mit gleichem Score wie der letzte angezeigte nicht aufgeführt' : '')
+      + '\n' + lines
+      + '\n\nVORGABEN ZUR AUSWAHL: Kandidatenmenge und Reihenfolge sind verbindlich. Keine Kandidaten hinzufügen, entfernen, ersetzen oder umsortieren; '
+      + 'keine Strategie-, Score- oder Gate-Zuordnung ändern; keinen einzelnen „stärksten“ Kandidaten küren. '
+      + 'Gleicher Strategie-Score bedeutet gleichauf (Top-Kohorte); die alphabetische Reihenfolge bei Gleichstand ist keine Rangfolge. '
+      + '„Composite“/Grade ist der technische Gesamt-Score, nicht der Strategie-Score.';
+    var ctx = {
+      marktkontext: 'MARKTKONTEXT:\nVIX: ' + vix + '\n' + _getMcmContextForPrompt() + '\n\n' + auswahl,
+      isEic: isExpert
+    };
+    var prompt = KoPrompts.get(g.stratId, ctx);
+    var text, warn = '';
+    if (!prompt) {
+      text = null;
+      warn = 'Prompt für Strategie "' + g.stratId + '" konnte nicht erstellt werden.';
+    } else {
+      try {
+        text = await koAiCall('ki_briefing', prompt, isExpert, g.stratId);
+        var foreign = bestOppForeignTickers(text, syms, universeSyms);
+        if (foreign.length) warn = 'Hinweis: Der KI-Text nennt Titel außerhalb der festgelegten Auswahl (' + foreign.join(', ') + ') — maßgeblich ist die Liste oben.';
+      } catch(e) {
+        text = null;
+        warn = 'KI-Fehler: ' + e.message;
+        console.warn('[BestOpportunityKI]', g.stratId, e.message);
+      }
+    }
+    sections.push('<div style="margin-bottom:1rem">'
+      + '<div style="font-size:12px;font-weight:700;margin-bottom:.25rem">' + _bestOppEsc(label)
+      + ' <span style="font-size:10px;font-weight:400;color:var(--green)">● Gate grün</span>'
+      + ' <span style="font-size:10px;font-weight:400;color:var(--text3)">· ' + _bestOppEsc(g.field) + ' ≥ ' + g.min + ' · ' + g.qualifiedCount + ' im Leaderboard über Schwelle</span></div>'
+      + '<div style="display:flex;flex-direction:column;gap:4px;margin-bottom:.5rem">'
+      + g.candidates.map(function(c) {
+          return '<div style="display:flex;align-items:center;gap:8px;padding:5px 8px;background:var(--bg2);border-radius:8px;border:0.5px solid var(--border)">'
+            + '<span style="font-size:11px;font-weight:700;min-width:18px;color:var(--text3)">' + c.rank + '.</span>'
+            + '<span style="font-size:12px;font-weight:700;min-width:50px">' + _bestOppEsc(c.sym) + '</span>'
+            + '<span style="font-size:10px;color:var(--text3);flex:1">' + (c.tieCount > 1 ? 'gleichauf (' + c.tieCount + ')' : '') + '</span>'
+            + '<span style="font-size:11px;font-weight:700">' + _bestOppEsc(g.field) + ' ' + c.score + '</span>'
             + '</div>';
         }).join('')
+      + (g.hiddenTies ? '<div style="font-size:10px;color:var(--text3)">+ ' + g.hiddenTies + ' weitere mit gleichem Score nicht angezeigt</div>' : '')
       + '</div>'
-      + '<div style="font-size:12px;color:var(--text2);white-space:pre-wrap;line-height:1.6">' + result + '</div></div>';
-    document.body.appendChild(modal);
-    modal.addEventListener('click', function(e){ if (e.target === modal) modal.remove(); });
-    if (statusEl) statusEl.textContent = '✓ Top-5 · Bester: ' + (best.sym||best.ticker) + ' (' + stratCfg.label + ')';
-    showKoToast('Beste Chancen: Top-5 geladen');
-  } catch(e) {
-    if (statusEl) statusEl.textContent = 'Fehler: ' + e.message;
-    console.warn('[BestOpportunityKI]', e.message);
+      + (warn ? '<div style="font-size:11px;color:var(--amber);margin-bottom:.25rem">' + _bestOppEsc(warn) + '</div>' : '')
+      + (text ? '<div style="font-size:12px;color:var(--text2);white-space:pre-wrap;line-height:1.6">' + text + '</div>' : '')
+      + '</div>');
   }
+  _bestOppOpenModal(header + sections.join('') + _bestOppSkippedHtml(sel));
+  if (statusEl) statusEl.textContent = '✓ ' + sel.groups.map(function(g){ return _bestOppStratLabel(g.stratId) + ' (' + g.candidates.length + ')'; }).join(' · ')
+    + (sel.errors.length ? ' · ' + sel.errors.length + ' Fehlerzustand/-zustände' : '');
+  showKoToast('Beste Chancen: ' + sel.groups.length + ' Strategie(n) ausgewertet');
+}
+
+// ── Gemeinsamer Kandidaten-Zeilenbau fuer Alpha-Desk-KI-Prompts (v517) ──────
+// Aus runAlphaLbKI() herausgeloest (inhaltlich unveraendert), damit
+// runBestOpportunityKI() (SUITE №80) dieselbe Feldliste nutzt statt einer
+// achten, eigenen Kopie (s. CHECKLISTE NEUES TICKER-FELD, Punkt 7).
+// opts.compositeLabel: Bezeichnung des Feldes t.score (Composite-Score);
+// Default 'Score' = bisheriges Verhalten von runAlphaLbKI().
+function _alphaTickerLine(t, i, lbKey, opts) {
+  var _opt = opts || {};
+  // v390+: top20() liefert jetzt alle Kern-Felder — vollständig an KI übergeben
+  var line = (i+1) + '. ' + (t.sym||t.ticker||'?');
+  line += ' ' + (_opt.compositeLabel || 'Score') + ':' + (t.score||'-');
+  line += ' Grade:' + (t.grade||'-');
+  line += ' Kurs:$' + (t.price||'-');
+  line += ' RSI:' + (t.rsi ? Math.round(t.rsi) : '-');
+  line += ' ATR:' + (t.atr ? t.atr.toFixed(2) : '-');
+  if (t.hvp   != null) line += ' HVP:' + t.hvp + '%';
+  if (t.macdHist != null) line += ' MACD-Hist:' + (t.macdHist > 0 ? '+' : '') + t.macdHist.toFixed(3);
+  if (t.obvTrend != null) line += ' OBV:' + (t.obvTrend > 0 ? '+' : '') + t.obvTrend.toFixed(2);
+  if (t.volRatio != null) line += ' VolRatio:' + t.volRatio.toFixed(2) + 'x';
+  if (t.avgVol20 != null) line += ' AvgVol:' + Math.round(t.avgVol20/1000) + 'k';
+  if (t.ema50  != null && t.price) line += ' EMA50:$' + t.ema50.toFixed(2);
+  if (t.ema200 != null && t.price) line += ' EMA200:$' + t.ema200.toFixed(2);
+  // ERGAENZT (Feld-Audit-Vollcheck, echter Fund, EIC-§23-Vorarbeit): ema200
+  // und atr waren beide schon da, aber nie zu einem Strike-Vorschlag
+  // verrechnet — das Modell haette das selbst tun muessen (Numeric-
+  // Integrity-Risiko). Jetzt vorberechnet, analog zu tickerList/
+  // runOptionsKiBriefing(). GÜLTIGKEITSPRÜFUNG (Live-Test-Fund): Formel
+  // kann einen Strike ÜBER dem aktuellen Kurs liefern, wenn der Titel
+  // weit unter der EMA200 notiert — fuer CSP unbrauchbar.
+  if (t.ema200 != null && t.atr != null) {
+    var _rawStrikeAlpha = t.ema200 - 1.5 * t.atr;
+    if (t.price != null && _rawStrikeAlpha < t.price) {
+      line += ' Strike(EMA200-1.5xATR):$' + _rawStrikeAlpha.toFixed(2);
+    } else {
+      line += ' Strike(EMA200-1.5xATR):n/a(Wert über Kurs)';
+    }
+  }
+  if (t.dist200 != null) line += ' Dist200:' + t.dist200.toFixed(1) + '%';
+  if (t.pctFromHigh52 != null) line += ' 52W-H:' + t.pctFromHigh52.toFixed(1) + '%';
+  if (t.bbPos  != null) line += ' BBPos:' + t.bbPos.toFixed(2);
+  if (t.rsRating != null) line += ' RS:' + t.rsRating;
+  if (t.overheat != null) line += ' Overheat:' + t.overheat;
+  // homeMarket seit 06.09.2026 in market_aggregator.py build_leaderboards()/
+  // top20()s _core-Liste enthalten (Kommentar hier war veraltet, korrigiert
+  // 07.09.2026).
+  if (t.homeMarket != null) line += ' Markt:' + t.homeMarket;
+  // NEU (07.09.2026): echte IV-Perzentil-Daten (fetch_iv_percentile_data() in
+  // market_aggregator.py, externe Quelle github.com/ahsub/options-vol-data).
+  // FUENFTE unabhaengige Fundstelle desselben "neue Felder werden vergessen"-
+  // Musters — diese eigenstaendige tickerLines-Bauschleife hier ist von
+  // buildParameterPool()/formatPoolForPrompt() komplett getrennt und wurde
+  // beim urspruenglichen IVP-Rollout uebersehen.
+  if (t.ivpPercentile != null) line += ' IVP:' + t.ivpPercentile + '%ile';
+  if (t.ivpDays       != null) line += '(' + t.ivpDays + 'T)';
+  if (t.ivpCurIv      != null) line += ' IV:' + t.ivpCurIv + '%';
+  // VCP-spezifische Felder
+  if (t.vcpContractions != null) line += ' VCP-C:' + t.vcpContractions;
+  if (t.vcpLastPct != null) line += ' VCP-Last:' + t.vcpLastPct + '%';
+  if (t.vcpVolContraction != null) line += ' VCP-VolContr:' + t.vcpVolContraction.toFixed(2);
+  if (t.vcpBreakoutVol != null) line += ' VCP-BrkVol:' + t.vcpBreakoutVol.toFixed(2) + 'x';
+  // Dividend-spezifische Felder (Backlog #13b, 29.07.2026)
+  if (lbKey === 'long_dividend') {
+    if (t.divYield    != null) line += ' DivYield:' + t.divYield + '%';
+    if (t.payoutRatio != null) line += ' Payout:' + t.payoutRatio + '%';
+    if (t.fcfYield    != null) line += ' FCF:' + t.fcfYield + '%';
+    if (t.roe         != null) line += ' ROE:' + t.roe + '%';
+    // ERGAENZT (09.09.2026): echtes ownerEarningsYield-Feld, falls fuer
+    // diesen Titel verfuegbar (Cashflow-/Financials-Fetch kann fuer
+    // einzelne Titel fehlschlagen, dann bleibt das Feld null).
+    if (t.ownerEarningsYield != null) line += ' OE-Yield:' + t.ownerEarningsYield + '%';
+    if (t.sDividend   != null) line += ' sDividend:' + t.sDividend;
+  }
+  // Value-spezifische Felder (Backlog #13b, 29.07.2026)
+  if (lbKey === 'long_value') {
+    if (t.peForward     != null) line += ' PE:' + t.peForward + 'x';
+    if (t.pb            != null) line += ' PB:' + t.pb;
+    if (t.fcfYield      != null) line += ' FCF:' + t.fcfYield + '%';
+    if (t.analystUpside != null) line += ' Upside:+' + t.analystUpside + '%';
+    if (t.roe           != null) line += ' ROE:' + t.roe + '%';
+    if (t.ownerEarningsYield != null) line += ' OE-Yield:' + t.ownerEarningsYield + '%';
+    if (t.sValue        != null) line += ' sValue:' + t.sValue;
+  }
+  return line;
 }
 
 async function runAlphaLbKI() {
@@ -26626,81 +26956,7 @@ async function runAlphaLbKI() {
   var vix = _getVixRobust ? _getVixRobust() : '-';
   var mseRegime = (typeof KoMarketState !== 'undefined' && KoMarketState._lastRegime) ? KoMarketState._lastRegime : '-';
   var tickerLines = tickers.map(function(t, i) {
-    // v390+: top20() liefert jetzt alle Kern-Felder — vollständig an KI übergeben
-    var line = (i+1) + '. ' + (t.sym||t.ticker||'?');
-    line += ' Score:' + (t.score||'-');
-    line += ' Grade:' + (t.grade||'-');
-    line += ' Kurs:$' + (t.price||'-');
-    line += ' RSI:' + (t.rsi ? Math.round(t.rsi) : '-');
-    line += ' ATR:' + (t.atr ? t.atr.toFixed(2) : '-');
-    if (t.hvp   != null) line += ' HVP:' + t.hvp + '%';
-    if (t.macdHist != null) line += ' MACD-Hist:' + (t.macdHist > 0 ? '+' : '') + t.macdHist.toFixed(3);
-    if (t.obvTrend != null) line += ' OBV:' + (t.obvTrend > 0 ? '+' : '') + t.obvTrend.toFixed(2);
-    if (t.volRatio != null) line += ' VolRatio:' + t.volRatio.toFixed(2) + 'x';
-    if (t.avgVol20 != null) line += ' AvgVol:' + Math.round(t.avgVol20/1000) + 'k';
-    if (t.ema50  != null && t.price) line += ' EMA50:$' + t.ema50.toFixed(2);
-    if (t.ema200 != null && t.price) line += ' EMA200:$' + t.ema200.toFixed(2);
-    // ERGAENZT (Feld-Audit-Vollcheck, echter Fund, EIC-§23-Vorarbeit): ema200
-    // und atr waren beide schon da, aber nie zu einem Strike-Vorschlag
-    // verrechnet — das Modell haette das selbst tun muessen (Numeric-
-    // Integrity-Risiko). Jetzt vorberechnet, analog zu tickerList/
-    // runOptionsKiBriefing(). GÜLTIGKEITSPRÜFUNG (Live-Test-Fund): Formel
-    // kann einen Strike ÜBER dem aktuellen Kurs liefern, wenn der Titel
-    // weit unter der EMA200 notiert — fuer CSP unbrauchbar.
-    if (t.ema200 != null && t.atr != null) {
-      var _rawStrikeAlpha = t.ema200 - 1.5 * t.atr;
-      if (t.price != null && _rawStrikeAlpha < t.price) {
-        line += ' Strike(EMA200-1.5xATR):$' + _rawStrikeAlpha.toFixed(2);
-      } else {
-        line += ' Strike(EMA200-1.5xATR):n/a(Wert über Kurs)';
-      }
-    }
-    if (t.dist200 != null) line += ' Dist200:' + t.dist200.toFixed(1) + '%';
-    if (t.pctFromHigh52 != null) line += ' 52W-H:' + t.pctFromHigh52.toFixed(1) + '%';
-    if (t.bbPos  != null) line += ' BBPos:' + t.bbPos.toFixed(2);
-    if (t.rsRating != null) line += ' RS:' + t.rsRating;
-    if (t.overheat != null) line += ' Overheat:' + t.overheat;
-    // homeMarket seit 06.09.2026 in market_aggregator.py build_leaderboards()/
-    // top20()s _core-Liste enthalten (Kommentar hier war veraltet, korrigiert
-    // 07.09.2026).
-    if (t.homeMarket != null) line += ' Markt:' + t.homeMarket;
-    // NEU (07.09.2026): echte IV-Perzentil-Daten (fetch_iv_percentile_data() in
-    // market_aggregator.py, externe Quelle github.com/ahsub/options-vol-data).
-    // FUENFTE unabhaengige Fundstelle desselben "neue Felder werden vergessen"-
-    // Musters — diese eigenstaendige tickerLines-Bauschleife hier ist von
-    // buildParameterPool()/formatPoolForPrompt() komplett getrennt und wurde
-    // beim urspruenglichen IVP-Rollout uebersehen.
-    if (t.ivpPercentile != null) line += ' IVP:' + t.ivpPercentile + '%ile';
-    if (t.ivpDays       != null) line += '(' + t.ivpDays + 'T)';
-    if (t.ivpCurIv      != null) line += ' IV:' + t.ivpCurIv + '%';
-    // VCP-spezifische Felder
-    if (t.vcpContractions != null) line += ' VCP-C:' + t.vcpContractions;
-    if (t.vcpLastPct != null) line += ' VCP-Last:' + t.vcpLastPct + '%';
-    if (t.vcpVolContraction != null) line += ' VCP-VolContr:' + t.vcpVolContraction.toFixed(2);
-    if (t.vcpBreakoutVol != null) line += ' VCP-BrkVol:' + t.vcpBreakoutVol.toFixed(2) + 'x';
-    // Dividend-spezifische Felder (Backlog #13b, 29.07.2026)
-    if (_alphaLB === 'long_dividend') {
-      if (t.divYield    != null) line += ' DivYield:' + t.divYield + '%';
-      if (t.payoutRatio != null) line += ' Payout:' + t.payoutRatio + '%';
-      if (t.fcfYield    != null) line += ' FCF:' + t.fcfYield + '%';
-      if (t.roe         != null) line += ' ROE:' + t.roe + '%';
-      // ERGAENZT (09.09.2026): echtes ownerEarningsYield-Feld, falls fuer
-      // diesen Titel verfuegbar (Cashflow-/Financials-Fetch kann fuer
-      // einzelne Titel fehlschlagen, dann bleibt das Feld null).
-      if (t.ownerEarningsYield != null) line += ' OE-Yield:' + t.ownerEarningsYield + '%';
-      if (t.sDividend   != null) line += ' sDividend:' + t.sDividend;
-    }
-    // Value-spezifische Felder (Backlog #13b, 29.07.2026)
-    if (_alphaLB === 'long_value') {
-      if (t.peForward     != null) line += ' PE:' + t.peForward + 'x';
-      if (t.pb            != null) line += ' PB:' + t.pb;
-      if (t.fcfYield      != null) line += ' FCF:' + t.fcfYield + '%';
-      if (t.analystUpside != null) line += ' Upside:+' + t.analystUpside + '%';
-      if (t.roe           != null) line += ' ROE:' + t.roe + '%';
-      if (t.ownerEarningsYield != null) line += ' OE-Yield:' + t.ownerEarningsYield + '%';
-      if (t.sValue        != null) line += ' sValue:' + t.sValue;
-    }
-    return line;
+    return _alphaTickerLine(t, i, _alphaLB);
   }).join('\n');
   // FIX (06.09.2026, Single-Source-of-Truth-Umbau, Axel-Entscheidung): vorher
   // wurde hier getKiSystemPrompt() aufgerufen — die separate, deutlich
