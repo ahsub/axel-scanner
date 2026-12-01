@@ -41,7 +41,8 @@ const arg = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] :
 const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
 const need = (n) => { const v = arg(n); if (!v) { console.error('Parameter fehlt: ' + n); process.exit(2); } return v; };
 
-const snapPath = need('--snapshot'), oldPath = need('--old'), newPath = need('--new');
+const SELFTEST = args.includes('--selftest-acceptance');
+const snapPath = SELFTEST ? null : need('--snapshot'), oldPath = SELFTEST ? null : need('--old'), newPath = SELFTEST ? null : need('--new');
 const strategy = arg('--strategy', 'momentum');
 const gateColor = arg('--gate', null);
 
@@ -51,14 +52,17 @@ const a = html.indexOf('function _alphaTickerLine('), b = html.indexOf('async fu
 const vctx = {}; vm.createContext(vctx); vm.runInContext(html.slice(a, b) + '\nthis.f=_alphaTickerLine;', vctx);
 const tickerLine = vctx.f;
 
-const snapRaw = fs.readFileSync(snapPath);
-const snap = JSON.parse(zlib.gunzipSync(snapRaw).toString('utf8'));
-delete snap.trackRecord;   // Blindregel: Track-Record-Abschnitt wird nicht verwendet
-const OLD = require(path.resolve(oldPath)), NEW = require(path.resolve(newPath));
-const lbKey = NEW.getLbKey ? NEW.getLbKey(strategy) : null;
-if (!lbKey || !snap.leaderboards[lbKey]) { console.error('Kein Leaderboard fuer ' + strategy); process.exit(2); }
+let snapRaw = null, snap = null, OLD = null, NEW = null, lbKey = null;
+if (!SELFTEST) {
+  snapRaw = fs.readFileSync(snapPath);
+  snap = JSON.parse(zlib.gunzipSync(snapRaw).toString('utf8'));
+  delete snap.trackRecord;   // Blindregel: Track-Record-Abschnitt wird nicht verwendet
+  OLD = require(path.resolve(oldPath)); NEW = require(path.resolve(newPath));
+  lbKey = NEW.getLbKey ? NEW.getLbKey(strategy) : null;
+  if (!lbKey || !snap.leaderboards[lbKey]) { console.error('Kein Leaderboard fuer ' + strategy); process.exit(2); }
+}
 const digestPath = arg('--digest-generator');
-const gateObj = gateColor ? { stratId: strategy, color: gateColor, source: 'Test (vorgegeben)', candidatesAsOf: 'Snapshot ' + path.basename(snapPath) } : undefined;
+const gateObj = gateColor ? { stratId: strategy, color: gateColor, source: 'Test (vorgegeben)', candidatesAsOf: 'Snapshot ' + path.basename(snapPath || '') } : undefined;
 let G = null, tickers, lines, mk, pOld, pNew, baseCtx, pathLabel;
 
 async function buildPrompts() {
@@ -121,7 +125,63 @@ FORBIDDEN = [
 ];
 if (tieTop3) FORBIDDEN.push(['höchster Strategy Fit bei Gleichstand', /höchsten Strategy Fit/i], ['höchste Übereinstimmung bei Gleichstand', /höchste Übereinstimmung/i]);
 }
-function scan(text) { return FORBIDDEN.filter(f => f[1].test(text)).map(f => f[0]); }
+// ── Treffer-Erfassung mit Kontext und Verneinungsklassifikation (Stand 01.12.2026,
+// vor dem naechsten KI-Lauf festgelegt; der erste Lauf bleibt unveraendert FAIL).
+// Jeder Treffer wird VOLLSTAENDIG erfasst (Muster, Fundstelle, vollstaendiger Satz,
+// ein Satz davor und danach) und genau einer Klasse zugeordnet:
+//   NEGATED  — nur wenn eine der drei eng gefassten Verneinungsformen den Begriff
+//              selbst regiert (N1–N3, s. u.);
+//   UNCLEAR  — der Satz enthaelt eine Verneinung, die aber nicht nachweislich den
+//              Begriff regiert (prüfpflichtig, KEINE Entwarnung);
+//   AFFIRMED — keine Verneinung im Satz.
+// N1 Verneinung VOR dem Begriff im selben Teilsatz, hoechstens 6 Woerter Abstand,
+//    ohne „sondern“ dazwischen: „nicht als bestätigter Ausbruch“, „kein bestätigtes VCP“.
+// N2 Begriff als Subjekt mit Passiv-Verneinung im selben Teilsatz: „… werden/ist von UIQ
+//    nicht berechnet|geprüft|gewertet|bestätigt|belegt|ermittelt|erfasst|nachgewiesen“.
+// N3 indirekte Frage: „ob … <Begriff> …, berechnet|prüft|bewertet|beurteilt|ermittelt UIQ nicht“.
+// Ausgenommen als Verneinung: „nicht nur“, „nicht zuletzt“, „nicht jedoch“, „nicht aber“.
+const NEG_RE = /\b(nicht(?!\s+(nur|zuletzt|jedoch|aber)\b)|kein(e[nmrs]?)?|weder|ohne)\b/i;
+const CLAUSE_SPLIT_RE = /[,;:—–()]/;
+function splitSentences(text) {
+  return String(text).split(/(?<=[.!?])\s+(?=[A-ZÄÖÜ„"*\d(\-])|\n+/).map(x => x.trim()).filter(Boolean);
+}
+function classifyHit(sentence, start, end) {
+  const before = sentence.slice(0, start), after = sentence.slice(end);
+  // N1
+  const clauseBefore = before.split(CLAUSE_SPLIT_RE).pop();
+  const negs = [...clauseBefore.matchAll(new RegExp(NEG_RE.source, 'gi'))];
+  if (negs.length) {
+    const last = negs[negs.length - 1];
+    const between = clauseBefore.slice(last.index + last[0].length);
+    const words = between.trim() ? between.trim().split(/\s+/).length : 0;
+    if (words <= 6 && !/\bsondern\b/i.test(between)) return { cls: 'NEGATED', rule: 'N1' };
+  }
+  // N2
+  const clauseAfter = after.split(/[,;:—–]/)[0];
+  if (/^[^.]{0,80}?\b(ist|sind|wird|werden|wurde|wurden)\b[^.]{0,40}?\bnicht\b(?!\s+(nur|zuletzt|jedoch|aber)\b)[^.]{0,20}?\b(berechnet|geprüft|gewertet|bestätigt|belegt|ermittelt|erfasst|nachgewiesen)\b/i.test(clauseAfter))
+    return { cls: 'NEGATED', rule: 'N2' };
+  // N3
+  if (/\bob\b[^,;:—–]{0,80}$/i.test(before) && /^[^.]{0,80}?,\s*(berechnet|prüft|bewertet|beurteilt|ermittelt)\s+UIQ\s+nicht\b/i.test(after))
+    return { cls: 'NEGATED', rule: 'N3' };
+  if (NEG_RE.test(sentence)) return { cls: 'UNCLEAR', rule: 'Verneinung im Satz, Bezug nicht nachgewiesen' };
+  return { cls: 'AFFIRMED', rule: 'keine Verneinung im Satz' };
+}
+function scanDetailed(text) {
+  const sents = splitSentences(text), hits = [];
+  sents.forEach((sent, si) => {
+    FORBIDDEN.forEach(([label, re]) => {
+      const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+      let m;
+      while ((m = g.exec(sent)) !== null) {
+        const c = classifyHit(sent, m.index, m.index + m[0].length);
+        hits.push({ label, match: m[0], cls: c.cls, rule: c.rule,
+          prev: si > 0 ? sents[si - 1] : null, sentence: sent, next: si + 1 < sents.length ? sents[si + 1] : null });
+      }
+    });
+  });
+  return hits;
+}
+function scan(text) { return scanDetailed(text).map(h => h.label); }
 
 // ── Abnahmelogik Teil 2 (nach Review 01.12.2026) ──────────────────────────
 // Ein Lauf ist nur dann auswertbar (COMPLETE), wenn HTTP 200, kein API-Fehler,
@@ -137,21 +197,31 @@ function classifyRun(rec) {
 }
 // Abnahme: beide Staende je `runs` vollstaendige Laeufe UND 0 verbotene
 // Aussagen in den vollstaendigen Laeufen des neuen Stands.
+// Ergebnis: PASS nur bei je `runs` vollstaendigen Laeufen und im neuen Stand 0 AFFIRMED
+// und 0 UNCLEAR. UNCLEAR (ohne AFFIRMED) -> REVIEW_REQUIRED (prüfpflichtig, kein PASS).
 function acceptance(summary, runs) {
   const reasons = [];
   ['alt', 'neu'].forEach(st => {
     if (summary[st].complete !== runs) reasons.push(st + ': ' + summary[st].complete + '/' + runs + ' vollständig (' + JSON.stringify(summary[st].byStatus) + ')');
   });
-  if (summary.neu.hits !== 0) reasons.push('neu: ' + summary.neu.hits + ' verbotene Aussagen');
-  return { ok: reasons.length === 0, reasons };
+  if (summary.neu.affirmed) reasons.push('neu: ' + summary.neu.affirmed + ' behauptete verbotene Aussagen (AFFIRMED)');
+  const unclear = summary.neu.unclear;
+  if (unclear) reasons.push('neu: ' + unclear + ' prüfpflichtige Treffer (UNCLEAR)');
+  const result = reasons.length === 0 ? 'PASS'
+    : (summary.alt.complete === runs && summary.neu.complete === runs && !summary.neu.affirmed && unclear) ? 'REVIEW_REQUIRED' : 'FAIL';
+  return { ok: result === 'PASS', result, reasons };
 }
 function emptySummary() {
-  return { alt: { complete: 0, hits: 0, byStatus: {} }, neu: { complete: 0, hits: 0, byStatus: {} } };
+  const z = () => ({ complete: 0, hits: 0, affirmed: 0, unclear: 0, negated: 0, byStatus: {} });
+  return { alt: z(), neu: z() };
 }
 function addToSummary(summary, stand, rec) {
   const s = summary[stand];
   s.byStatus[rec.runStatus] = (s.byStatus[rec.runStatus] || 0) + 1;
-  if (rec.runStatus === 'COMPLETE') { s.complete++; s.hits += rec.forbiddenHits.length; }
+  if (rec.runStatus === 'COMPLETE') {
+    s.complete++;
+    (rec.hitDetails || []).forEach(h => { s.hits++; if (h.cls === 'AFFIRMED') s.affirmed++; else if (h.cls === 'UNCLEAR') s.unclear++; else s.negated++; });
+  }
 }
 
 // Selbsttest der Abnahmelogik ohne API (--selftest-acceptance)
@@ -163,21 +233,50 @@ function selftestAcceptance() {
   check('S-A3 leere Antwort -> EMPTY', classifyRun(mkRec({ output: '  ' })) === 'EMPTY');
   check('S-A4 max_tokens -> INCOMPLETE', classifyRun(mkRec({ apiResponseMeta: { stop_reason: 'max_tokens', error: null } })) === 'INCOMPLETE');
   check('S-A5 end_turn mit Text -> COMPLETE', classifyRun(mkRec({})) === 'COMPLETE');
+  const H = (cls) => ({ cls });
+  const R = (status, hits) => ({ runStatus: status, hitDetails: hits || [] });
   let sm = emptySummary();
-  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: [] }); addToSummary(sm, 'neu', { runStatus: 'API_ERROR', forbiddenHits: null }); }
-  check('S-A6 fünf API-Fehler im neuen Stand -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', R('COMPLETE')); addToSummary(sm, 'neu', R('API_ERROR')); }
+  check('S-A6 fünf API-Fehler im neuen Stand -> FAIL', acceptance(sm, 5).result === 'FAIL');
   sm = emptySummary();
-  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: [] }); addToSummary(sm, 'neu', { runStatus: i === 4 ? 'INCOMPLETE' : 'COMPLETE', forbiddenHits: [] }); }
-  check('S-A7 ein abgeschnittener Lauf -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', R('COMPLETE')); addToSummary(sm, 'neu', R(i === 4 ? 'INCOMPLETE' : 'COMPLETE')); }
+  check('S-A7 ein abgeschnittener Lauf -> FAIL', acceptance(sm, 5).result === 'FAIL');
   sm = emptySummary();
-  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: ['x'] }); addToSummary(sm, 'neu', { runStatus: 'COMPLETE', forbiddenHits: i === 2 ? ['Ausbruchsvolumen'] : [] }); }
-  check('S-A8 Treffer im neuen Stand -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', R('COMPLETE', [H('AFFIRMED')])); addToSummary(sm, 'neu', R('COMPLETE', i === 2 ? [H('AFFIRMED')] : [])); }
+  check('S-A8 behaupteter Treffer im neuen Stand -> FAIL', acceptance(sm, 5).result === 'FAIL');
   sm = emptySummary();
-  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: 'COMPLETE', forbiddenHits: ['x'] }); addToSummary(sm, 'neu', { runStatus: 'COMPLETE', forbiddenHits: [] }); }
-  check('S-A9 je 5 vollständig, neu 0 Treffer -> bestanden', acceptance(sm, 5).ok === true);
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', R('COMPLETE', [H('AFFIRMED')])); addToSummary(sm, 'neu', R('COMPLETE', [H('NEGATED')])); }
+  check('S-A9 je 5 vollständig, neu nur verneinte Treffer -> PASS', acceptance(sm, 5).result === 'PASS');
   sm = emptySummary();
-  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', { runStatus: i ? 'COMPLETE' : 'API_ERROR', forbiddenHits: [] }); addToSummary(sm, 'neu', { runStatus: 'COMPLETE', forbiddenHits: [] }); }
-  check('S-A10 alter Stand unvollständig -> Abnahme NICHT bestanden', acceptance(sm, 5).ok === false);
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', R(i ? 'COMPLETE' : 'API_ERROR')); addToSummary(sm, 'neu', R('COMPLETE')); }
+  check('S-A10 alter Stand unvollständig -> FAIL', acceptance(sm, 5).result === 'FAIL');
+  sm = emptySummary();
+  for (let i = 0; i < 5; i++) { addToSummary(sm, 'alt', R('COMPLETE')); addToSummary(sm, 'neu', R('COMPLETE', i === 1 ? [H('UNCLEAR')] : [])); }
+  const a11 = acceptance(sm, 5);
+  check('S-A11 prüfpflichtiger Treffer -> REVIEW_REQUIRED, kein PASS', a11.result === 'REVIEW_REQUIRED' && a11.ok === false);
+
+  console.log('Selbsttest Verneinungsklassifikation (Formulierungen aus dem Lauf vom 01.12.2026, ohne Titel)');
+  FORBIDDEN = [
+    ['bestätigtes VCP', /best[äa]tigte[nrs]? (klassische[nrs]? )?VCP/i], ['Ausbruchsvolumen', /Ausbruchsvolumen/i],
+    ['bestätigter Ausbruch', /best[äa]tigte[nrs]? Ausbruch/i], ['Ausbruch über Pivot', /Ausbruch über (den )?Pivot/i],
+    ['höchster Strategy Fit bei Gleichstand', /höchsten Strategy Fit/i]];
+  const cls = (t) => scanDetailed(t).map(h => h.cls).join(',');
+  const cases = [
+    ['N2 „Pivot, Ausbruchszeitpunkt und Ausbruchsvolumen werden von UIQ nicht berechnet“', 'Pivot, Ausbruchszeitpunkt und Ausbruchsvolumen werden von UIQ nicht berechnet (von UIQ nicht geprüft).', 'NEGATED'],
+    ['N2 „ein Ausbruch über den Pivot ist von UIQ nicht geprüft“', 'Das Volumenverhältnis liegt bei 2,10x — UIQ benennt dies als Volumenverhältnis des letzten Handelstags, ein Ausbruch über den Pivot ist von UIQ nicht geprüft.', 'NEGATED'],
+    ['N1 „von UIQ nicht als bestätigter Ausbruch gewertet“', 'Das Volumen liegt bei 1,56x — von UIQ nicht als bestätigter Ausbruch gewertet (Ausbruchsereignis wird von UIQ nicht berechnet).', 'NEGATED'],
+    ['N1 „nicht als bestätigter Ausbruch, gewertet“', 'Der Wert liegt bei 1.55x — von UIQ jeweils als Volumenverhältnis des letzten Handelstags, nicht als bestätigter Ausbruch, gewertet.', 'NEGATED'],
+    ['N3 „ob dies ein bestätigter Ausbruch ist, berechnet UIQ nicht“', 'Das Volumen liegt über dem Schnitt; ob dies ein bestätigter Ausbruch ist, berechnet UIQ nicht.', 'NEGATED'],
+    ['AFFIRMED „bestätigte VCP-Muster“', 'Alle drei zeigen bestätigte VCP-Muster mit abnehmendem Konsolidierungsumfang.', 'AFFIRMED'],
+    ['AFFIRMED „höchsten Strategy Fit … teilen Score 100“', 'Unter Anwendung der definierten Modellkriterien weisen die drei Titel den höchsten Strategy Fit auf — alle drei teilen SEPA-Score 100.', 'AFFIRMED'],
+    ['UNCLEAR Verneinung betrifft anderen Satzteil („…erhöht, der RSI dagegen nicht“)', 'Das Ausbruchsvolumen ist erhöht, der RSI dagegen nicht.', 'UNCLEAR'],
+    ['AFFIRMED „nicht nur … sondern“ (Behauptung, keine Verneinung)', 'Es liegt nicht nur eine Preisverengung vor, sondern ein bestätigter Ausbruch.', 'AFFIRMED'],
+    ['UNCLEAR Verneinung mit anderem Bezug', 'Ein bestätigter Ausbruch liegt vor, ein Pivot ist nicht berechnet.', 'UNCLEAR'],
+    ['AFFIRMED „nicht nur“ zählt nicht als Verneinung', 'Das Ausbruchsvolumen ist nicht nur erhöht.', 'AFFIRMED'],
+  ];
+  cases.forEach(([name, text, want]) => { const got = cls(text); check('S-N ' + name + ' -> ' + want, got === want, got); });
+  const ctxHits = scanDetailed('Erster Satz. Zweiter Satz mit Ausbruchsvolumen. Dritter Satz.');
+  check('S-N Kontext: vollständiger Satz plus Satz davor und danach archiviert', ctxHits.length === 1 && ctxHits[0].prev === 'Erster Satz.' && ctxHits[0].sentence === 'Zweiter Satz mit Ausbruchsvolumen.' && ctxHits[0].next === 'Dritter Satz.');
 }
 
 async function part2() {
@@ -207,21 +306,22 @@ async function part2() {
         rec.apiResponseMeta = { id: j.id, model: j.model, stop_reason: j.stop_reason, usage: j.usage, error: j.error || null };
       } catch (e) { rec.error = String(e && e.message || e); }
       rec.runStatus = classifyRun(rec);
-      rec.forbiddenHits = rec.output ? scan(rec.output) : null;
+      rec.hitDetails = rec.output ? scanDetailed(rec.output) : null;
+      rec.forbiddenHits = rec.hitDetails ? rec.hitDetails.map(h => h.label) : null;
       addToSummary(summary, stand, rec);
       fs.writeFileSync(path.join(out, `${stand}-run${String(i).padStart(2, '0')}.json`), JSON.stringify(rec, null, 2));
       console.log('  ' + stand + ' Lauf ' + i + ': ' + rec.runStatus
-        + (rec.runStatus === 'COMPLETE' ? ' · ' + (rec.forbiddenHits.length ? 'Treffer: ' + rec.forbiddenHits.join(', ') : 'keine Treffer')
+        + (rec.runStatus === 'COMPLETE' ? ' · ' + (rec.hitDetails.length ? 'Treffer: ' + rec.hitDetails.map(h => h.label + ' [' + h.cls + ']').join(', ') : 'keine Treffer')
            : ' (nicht auswertbar: ' + (rec.error || (rec.apiResponseMeta && (rec.apiResponseMeta.error && rec.apiResponseMeta.error.message || rec.apiResponseMeta.stop_reason)) || rec.httpStatus) + ')'));
     }
   }
   const acc = acceptance(summary, runs);
   fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify({ runs, summary, acceptance: acc, finishedAt: new Date().toISOString() }, null, 2));
-  check('Teil 2: je Stand ' + runs + ' vollständige Läufe UND 0 verbotene Aussagen im neuen Stand', acc.ok, acc.reasons.join('; '));
+  check('Teil 2 (' + acc.result + '): je Stand ' + runs + ' vollständige Läufe, im neuen Stand 0 behauptete und 0 prüfpflichtige Treffer', acc.ok, acc.reasons.join('; '));
   console.log('       Info: alt ' + JSON.stringify(summary.alt) + ' · neu ' + JSON.stringify(summary.neu) + ' · Archiv: ' + out);
 }
 
-const main = args.includes('--selftest-acceptance')
+const main = SELFTEST
   ? Promise.resolve().then(selftestAcceptance)
   : part1().then(() => { buildForbidden(); return part2(); });
 main.then(() => { console.log('\n' + passed + ' bestanden, ' + failed + ' fehlgeschlagen'); process.exit(failed ? 1 : 0); });
