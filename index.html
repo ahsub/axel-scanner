@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261201-v517">          
+<meta name="version" content="20261201-v518">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,15 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v518: SUITE №81 Strategie-Ausgaben (01.12.2026, Prüf-Branch impl-81-strategie-ausgaben,
+           gestapelt auf v517/№80). Pin ko-prompts.js v2.56.0 → @e36fbb4 (Prüf-Branch
+           impl-81-strategie-ausgaben in ko-modules; Guardrail j, Strategie-Gate-Block,
+           Gleichstand-Satzrahmen, Kennzeichnungen im Momentum-Strategieprinzip). Neuer Helper
+           _strategyGateForPrompt(): ctx.strategyGate fuer openKiBriefing(), runAlphaLbKI(),
+           runBestOpportunityKI() (MCM-finales Gate aus window._lastMseResult, Stand der
+           Kandidaten = last_trading_day). Digest-Cache-Texte (Public, naechtlich) enthalten
+           kein Gate und weisen das ab Vendor-Update ausdruecklich aus. Keine Aenderung an
+           Scoring, Gates, Auswahl, Aggregator, Track Record.
      v517: SUITE №80 Alpha Desk „Beste Chancen“ (01.12.2026, Prüf-Branch impl-80-beste-chancen,
            Spezifikation SUITE.md №80 A1–A9, abgenommen 01.12.2026). runBestOpportunityKI() neu:
            deterministische Auswahl im Code (selectBestOpportunities(), reine Funktion) statt
@@ -17745,6 +17754,28 @@ function _getVixRobust() {
   return rawVix || null;
 }
 
+// ── SUITE №81 P1 (v518): Strategie-Gate fuer KI-Prompts ─────────────────
+// Liefert das MCM-finale Gate der Strategie (window._lastMseResult, dieselbe
+// Quelle wie die Strategie-Ampel) als ctx.strategyGate fuer KoPrompts.get()
+// (ko-prompts.js v2.56.0, _strategyGateBlock()). Ohne Gate: null — der
+// Prompt sagt dann ausdruecklich "nicht übergeben". Datenstand: Gate wird im
+// Browser aus Live-Indikatoren berechnet, Kandidaten stammen aus dem
+// Aggregator-Snapshot (last_trading_day); beide Staende werden mitgegeben.
+function _strategyGateForPrompt(stratId) {
+  var st = window._lastMseResult && window._lastMseResult.strategies;
+  var g = st && stratId ? st[stratId] : null;
+  if (!g || !g.color) return null;
+  var cand = (typeof _kvMasterData !== 'undefined' && _kvMasterData && _kvMasterData.meta) ? _kvMasterData.meta.last_trading_day : null;
+  return {
+    stratId: stratId,
+    color: g.color,
+    note: g.note || null,
+    source: 'Strategie-Ampel (MSE/MCM, im Browser berechnet)' + (window._lastMseResult._context ? '' : ', ohne MCM-Kontext'),
+    asOf: null,
+    candidatesAsOf: cand ? ('Snapshot Handelstag ' + cand) : null
+  };
+}
+
 // ── MCM-GATE-HELPER FÜR KI-PROMPTS (v377) ───────────────────────────────────
 // Single Source of Truth für alle KI-Prompts:
 // Gibt MCM-Context-Downgrades als kompakten String zurück (inkl. Downgrade-Gründe).
@@ -19814,7 +19845,8 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
   // gesetzt, aus demselben clientseitigen Flag wie bisher bei 'value'.
   var _isEicNowForBriefing = (typeof _expertModeActive !== 'undefined' && _expertModeActive)
                            && (typeof _eicUnlocked !== 'undefined' && _eicUnlocked);
-  var _kiCtx = { marktkontext: marktkontext, vixStr: vixForPrompt, optsCfg: optsCfg, isEic: _isEicNowForBriefing };
+  var _kiCtx = { marktkontext: marktkontext, vixStr: vixForPrompt, optsCfg: optsCfg, isEic: _isEicNowForBriefing,
+                 strategyGate: _strategyGateForPrompt(_kiStrat) };  // SUITE №81 P1 (v518)
   // BUGFIX (15.07.2026, Axel-Report): heutiges Datum + fuer Options-Strategien
   // das ECHTE, client-berechnete Ziel-Verfallsdatum ergaenzen — vorher fehlte
   // jeder Datums-Anker im Prompt, die KI hat dadurch teils falsche Datum/DTE-
@@ -26815,7 +26847,8 @@ async function runBestOpportunityKI() {
       + '„Composite“/Grade ist der technische Gesamt-Score, nicht der Strategie-Score.';
     var ctx = {
       marktkontext: 'MARKTKONTEXT:\nVIX: ' + vix + '\n' + _getMcmContextForPrompt() + '\n\n' + auswahl,
-      isEic: isExpert
+      isEic: isExpert,
+      strategyGate: _strategyGateForPrompt(g.stratId)   // SUITE №81 P1 (v518)
     };
     var prompt = KoPrompts.get(g.stratId, ctx);
     var text, warn = '';
@@ -27015,7 +27048,8 @@ async function runAlphaLbKI() {
   var ctx = {
     marktkontext: 'MARKTKONTEXT:\nVIX: ' + vix + '\nRegime (MSE): ' + mseRegime + '\nMarkov: ' + regime
       + '\n\nKANDIDATEN ' + _alphaLB.toUpperCase() + ' (Top-' + tickers.length + '):\n' + tickerLines,
-    isEic: isExpert
+    isEic: isExpert,
+    strategyGate: _strategyGateForPrompt(strat)   // SUITE №81 P1 (v518)
   };
   var prompt = (typeof KoPrompts !== 'undefined' && KoPrompts.get) ? KoPrompts.get(strat, ctx) : null;
   if (!prompt) {
@@ -28086,7 +28120,7 @@ async function generateDpKI(data, scoreObj, signal) {
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@4e2b895/ko-market-state.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@99277ac/ko-darkpool.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@f6e398e/ko-scanner.js"></script>
-  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@e82508a/ko-prompts.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@e36fbb4/ko-prompts.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@749e790/ko-home.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@1027955/ko-indicators-loader.js"></script>
 <!-- ko-trackrecord.js — Track-Record Phase C (31.07.2026, EIC-only, Spec §9.3) -->
