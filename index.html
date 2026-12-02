@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261201-v518">          
+<meta name="version" content="20261202-v519">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,13 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v519: SUITE №82 Q1/Q2/Q5 (02.12.2026, Prüf-Branch impl-82-eingabe-begriffe). Kandidatenzeile
+           und Datenlegende von openKiBriefing(): „VCP✓“ -> „Preisverengung✓“, „VCP-Ansatz“ ->
+           „Preisverengung-Ansatz“; Legende beschreibt nur die Erkennung von calc_vcp()
+           (Volumenrueckgang keine Bedingung, keine VCP-Bestaetigung). Pin ko-prompts.js v2.57.0
+           → @7c5f011 (j1 angepasst, neu j7 Volatilitaetsbegriffe, j8 Modellwissen, j9 keine
+           erfundenen Modellregeln, Momentum-Trade-off-Satz ersetzt). Auswahl, Scores, Gates
+           unveraendert. Q3 (Waehrung) folgt als eigener Schritt.
      v518: SUITE №81 Strategie-Ausgaben (01.12.2026, Prüf-Branch impl-81-strategie-ausgaben,
            [Nachtrag nach KI-Test 01.12.: Pin ko-prompts.js v2.56.1 → @6fabca4, Gleichstandsregel
            fuer gesamten Abschnitt 9.]
@@ -19696,7 +19703,9 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
     // sechs VCP-Felder waren hier nie ergaenzt worden, obwohl sie in raw/
     // topResults laengst korrekt vorlagen (bestaetigt per GHA-Log-Diagnose).
     if(r.vcpDetected) {
-      line += ' VCP✓(' + (r.vcpContractions||0) + 'x,letzte:' + r.vcpLastPct + '%';
+      // SUITE №82 Q1 (v519): Kennzeichen sagt nur, was calc_vcp() erkennt (Preisverengung
+      // + Trend; Volumenrueckgang keine Bedingung) — vorher "VCP✓" (als Bestaetigung gelesen).
+      line += ' Preisverengung✓(' + (r.vcpContractions||0) + 'x,letzte:' + r.vcpLastPct + '%';
       if(r.vcpAvgPrevPct    != null) line += ',⌀vorherige:' + r.vcpAvgPrevPct.toFixed(1) + '%';
       if(r.vcpVolContraction != null) line += ',VolKontr:' + r.vcpVolContraction.toFixed(2);
       if(r.vcpBreakoutVol    != null) line += ',BrkVol:'   + r.vcpBreakoutVol.toFixed(2) + 'x';
@@ -19705,7 +19714,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
       // Muster erkannt, aber (noch) nicht als vollstaendiges VCP qualifiziert
       // (z.B. Tightening-Kriterium nicht erfuellt) — trotzdem als Kontext nennen,
       // NIEMALS als "VCP bestaetigt" darstellen (s. ko-prompts.js risikenText).
-      line += ' VCP-Ansatz(' + r.vcpContractions + 'x, kein vollst. VCP)';
+      line += ' Preisverengung-Ansatz(' + r.vcpContractions + 'x, Verengung nicht erfuellt)';
     }
     // tightnessPct (Feld-Audit-Fund): allgemeine Kurs-Tightness-Kennzahl,
     // unabhaengig vom VCP-Status verfuegbar — deshalb als eigene Zeile, nicht
@@ -19773,12 +19782,12 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
     + '  52W-H:X%       = Abstand vom 52-Wochen-Hoch\n'
     + '  HVP:XX%        = Historical Volatility Percentile (NÄHERUNG — kein echter IV-Rank!). >50%: erhöhte Vola → CSP-Prämien tendenziell höher. <30%: niedrige Vola → CSP meiden. Wenn HVP fehlt: NIEMALS IV-Wert erfinden.\n'
     + '  Fibo:zone(X%)  = Fibonacci-Zone\n'
-    + '  VCP✓(Nx,letzte:X%,⌀vorherige:Y%,VolKontr:Z,BrkVol:W) = Volatility-Contraction-Pattern bestaetigt: N Kontraktionen, letzte Kontraktion X% Kursspanne (Y%=Durchschnitt der vorherigen Kontraktionen, zum Vergleich ob die Kontraktion enger wird), VolKontr=Volumen-Kontraktionsfaktor, BrkVol=Volumen-Multiplikator am (potenziellen) Ausbruchstag\n'
-    + '  VCP-Ansatz(Nx, kein vollst. VCP) = Kontraktionsmuster erkannt, aber Tightening-Kriterium NICHT erfuellt — NIEMALS als bestaetigtes VCP werten\n'
+    + '  Preisverengung✓(Nx,letzte:X%,⌀vorherige:Y%,VolKontr:Z,BrkVol:W) = von UIQ erkannte Preisverengung (N Kontraktionen, letzte Kontraktion X% Kursspanne enger als der Durchschnitt Y% der vorherigen, Trend erfuellt). Volumenrueckgang ist KEINE Bedingung dieser Erkennung — das Kennzeichen ist KEINE Bestaetigung eines klassischen VCP. VolKontr = Volumen der letzten Kontraktion relativ zum 20-Tage-Schnitt (ab 1,0 kein Rueckgang; erst unter 0,6 stark zurueckgegangen), BrkVol = Volumenverhaeltnis des letzten Handelstags zum 20-Tage-Schnitt (kein Ausbruchsereignis)\n'
+    + '  Preisverengung-Ansatz(Nx, Verengung nicht erfuellt) = Kontraktionen erkannt, letzte Kontraktion aber NICHT enger als die vorherigen — NIEMALS als Preisverengung oder VCP werten\n'
     + '  Tightness:X%   = Kurs-Tightness-Kennzahl (je niedriger, desto enger die juengste Konsolidierung)\n'
     + '  IVP:XX%ile(YT) IV:Z% HV(20:A/50:B/100:C) = echtes IV-Perzentil (Y=Tage Historie), aktuelle IV, dahinterliegende historische Volatilitaeten ueber 20/50/100 Tage (Referenz zur Einordnung, ob Vola kurzfristig oder strukturell erhoeht/erniedrigt ist)\n'
     + '  SMA150:$XX(Y%) = 150-Tage-Linie (Minervini Stage-2-Kriterium), Y%=Abstand Kurs zur Linie\n'
-    + '  [Strat:...]    = Strategie-Fit-Scores (>30) fuer: SEPA=Minervini, Swing=Swing-Pullback, MR=Mean-Reversion, Short⬇=Breakdown, Fade=Fading-Short, Breakout=Breakout, VCP=VCP-Setup-Score (numerischer Fit, ergaenzt die VCP✓-Detailmetriken oben), KO=KO-Zertifikat-Long, Div=Dividend-Growth, Value=Value\n'
+    + '  [Strat:...]    = Strategie-Fit-Scores (>30) fuer: SEPA=Minervini, Swing=Swing-Pullback, MR=Mean-Reversion, Short⬇=Breakdown, Fade=Fading-Short, Breakout=Breakout, VCP=VCP-Setup-Score (numerischer Fit, ergaenzt die Preisverengung✓-Detailmetriken oben), KO=KO-Zertifikat-Long, Div=Dividend-Growth, Value=Value\n'
     + 'NICHT VERFÜGBAR (niemals erfinden): KGV, EPS, Umsatz, Dividende, Analystenziele\n\n';
 
   // Markov 2.0 Zusammenfassung für QQQ
@@ -28128,7 +28137,7 @@ async function generateDpKI(data, scoreObj, signal) {
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@4e2b895/ko-market-state.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@99277ac/ko-darkpool.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@f6e398e/ko-scanner.js"></script>
-  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@6fabca4/ko-prompts.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@7c5f011/ko-prompts.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@749e790/ko-home.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@1027955/ko-indicators-loader.js"></script>
 <!-- ko-trackrecord.js — Track-Record Phase C (31.07.2026, EIC-only, Spec §9.3) -->
