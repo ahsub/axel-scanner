@@ -105,7 +105,8 @@ const marks = {
   'j1 Kennzeichen keine VCP-Bestätigung': 'Das Kennzeichen ist KEINE Bestätigung eines klassischen VCP',
   'j7 Volatilitätsbegriffe': 'j7) VOLATILITÄTSBEGRIFFE',
   'j8 Modellwissen': 'j8) MODELLWISSEN',
-  'j9 keine erfundenen Modellregeln': 'j9) KEINE ERFUNDENEN MODELLREGELN'
+  'j9 keine erfundenen Modellregeln': 'j9) KEINE ERFUNDENEN MODELLREGELN',
+  'j1 Q4-Grundsatz: UIQ bestätigt kein klassisches VCP': 'UIQ BESTÄTIGT KEIN klassisches'
 };
 if (strategy === 'momentum') marks['Trade-off-Satz ersetzt'] = 'EMA50-Abstand (siehe j3)';
 Object.keys(marks).forEach(k => check('neu enthält ' + k + ', alt nicht', pNew.includes(marks[k]) && !pOld.includes(marks[k])));

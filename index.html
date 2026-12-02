@@ -32,7 +32,7 @@
            und Datenlegende von openKiBriefing(): „VCP✓“ -> „Preisverengung✓“, „VCP-Ansatz“ ->
            „Preisverengung-Ansatz“; Legende beschreibt nur die Erkennung von calc_vcp()
            (Volumenrueckgang keine Bedingung, keine VCP-Bestaetigung). Pin ko-prompts.js v2.57.0
-           → @7c5f011 (j1 angepasst, neu j7 Volatilitaetsbegriffe, j8 Modellwissen, j9 keine
+           → @2eb8db5 (v2.57.1; j1 angepasst inkl. Q4-Grundsatz „UIQ bestaetigt kein klassisches VCP“, neu j7 Volatilitaetsbegriffe, j8 Modellwissen, j9 keine
            erfundenen Modellregeln, Momentum-Trade-off-Satz ersetzt). Auswahl, Scores, Gates
            unveraendert. Q3: Kurswerte in KI-Prompts (openKiBriefing, Alpha Desk, Optionen) in
            Boersenwaehrung ueber _px()/CCY_BY_SUFFIX statt festem "$" (Beleg s. Kommentar an _px()).
@@ -26914,11 +26914,15 @@ async function runBestOpportunityKI() {
 // ── SUITE №82 Q3 (v519): Boersenwaehrung der Kurswerte in KI-Prompts ─────────
 // Vorher war "$" fest fuer alle Maerkte gesetzt. Beleg (02.12.2026): Die Yahoo-
 // Chart-API (Kursquelle des Aggregators ueber yfinance) meldet je Listing die
-// Waehrung; fuer alle Nicht-US-Listings des Universums und eine Stichprobe von
-// US-Listings (inkl. OTC) stimmten die UIQ-Kurse mit den Yahoo-Kursen in dieser
-// Waehrung ueberein: .DE/.PA/.MI/.MC/.BR = EUR, .AX = AUD, .ST = SEK,
+// Waehrung; fuer ALLE Listings des Universums (Snapshot 02.12.2026: 718 ohne
+// Suffix, 33 mit Suffix, 13 Krypto) stimmten die UIQ-Kurse mit den Yahoo-Kursen
+// in dieser Waehrung ueberein (Abweichung < 5 %): .DE/.PA/.MI/.MC/.BR = EUR, .AX = AUD, .ST = SEK,
 // .L = GBp (britische PENCE), ohne Suffix und Krypto (-USD) = USD.
 // Nur belegte Suffixe; ein unbekanntes Suffix erhaelt KEINE Waehrungsangabe.
+// Strike-Werte (EMA200-1.5×ATR, Fibonacci-Strike f_strike) sind aus der Kursreihe
+// berechnete Niveaus, keine Optionsketten-Strikes, und tragen deshalb die Waehrung
+// der Kursreihe. Neue Titel ohne Suffix sind durch diesen Beleg nicht abgedeckt
+// (Waehrungsfeld aus dem Aggregator: Folgepunkt nach Runde 2, s. SUITE №83).
 // homeMarket wird bewusst NICHT verwendet (s. SUITE №83). Identisch zu
 // generate_public_recommendations.js (CCY_BY_SUFFIX / px()).
 var CCY_BY_SUFFIX = { DE: 'EUR', PA: 'EUR', MI: 'EUR', MC: 'EUR', BR: 'EUR', AX: 'AUD', ST: 'SEK', L: 'GBp' };
@@ -28156,7 +28160,7 @@ async function generateDpKI(data, scoreObj, signal) {
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@4e2b895/ko-market-state.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@99277ac/ko-darkpool.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@f6e398e/ko-scanner.js"></script>
-  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@7c5f011/ko-prompts.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@2eb8db5/ko-prompts.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@749e790/ko-home.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@1027955/ko-indicators-loader.js"></script>
 <!-- ko-trackrecord.js — Track-Record Phase C (31.07.2026, EIC-only, Spec §9.3) -->
