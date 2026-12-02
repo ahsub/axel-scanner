@@ -57,7 +57,8 @@ if (!SELFTEST) {
   if (!lbKey || !snap.leaderboards[lbKey]) { console.error('Kein Leaderboard fuer ' + strategy); process.exit(2); }
 }
 let G = null, GO = null, tickers, lines, linesOld, mk, mkOld, pOld, pNew, pathLabel, titles = [];
-const toOldLabels = (x) => x.replace(/Preisverengung✓\(/g, 'VCP✓(').replace(/Preisverengung-Ansatz\((\d+)x, Verengung nicht erfuellt\)/g, 'VCP-Ansatz($1x, kein vollst. VCP)');
+const toOldLabels = (x) => x.replace(/Preisverengung✓\(/g, 'VCP✓(').replace(/Preisverengung-Ansatz\((\d+)x, Verengung nicht erfuellt\)/g, 'VCP-Ansatz($1x, kein vollst. VCP)')
+  .replace(/([0-9][0-9.,]*|--|\?) (EUR|SEK|AUD|GBp)(?=[\s()\]\-,]|$)/g, '$$$1');   // Q3: Waehrung zurueck auf altes "$"-Format
 
 async function buildPrompts() {
   GO = require(path.resolve(oldGenPath));
@@ -90,6 +91,14 @@ check('identische Kandidatenauswahl beider Generatoren (Menge und Reihenfolge)',
 check('Kandidatenzeilen bis auf das Kennzeichen identisch', toOldLabels(lines) === linesOld);
 check('Kandidatenblock im jeweiligen Prompt enthalten', pOld.includes(linesOld) && pNew.includes(lines));
 const anyVcp = tickers.some(t => t.vcpDetected);
+const CCY = { DE: 'EUR', PA: 'EUR', MI: 'EUR', MC: 'EUR', BR: 'EUR', AX: 'AUD', ST: 'SEK', L: 'GBp' };
+const nonUs = tickers.filter(t => /\.[A-Z]{1,3}$/.test(t.sym));
+const ccyOk = nonUs.every(t => {
+  const c = CCY[t.sym.slice(t.sym.lastIndexOf('.') + 1)];
+  const ln = lines.split('\n').find(l => l.includes(' ' + t.sym + ' ')) || '';
+  return c ? (new RegExp('Kurs:[0-9.?-]+ ' + c + '\\b').test(ln) && !/Kurs:\$/.test(ln)) : !/Kurs:\$/.test(ln);
+});
+check('Q3: Nicht-US-Titel (' + nonUs.length + ') mit Börsenwährung statt „$“', ccyOk);
 check('neue Eingabe ohne „VCP✓(“' + (anyVcp ? ', mit „Preisverengung✓(“' : ''), !lines.includes('VCP✓(') && (!anyVcp || lines.includes('Preisverengung✓(')));
 const marks = {
   'Legende: keine VCP-Bestätigung': 'KEINE Bestaetigung eines klassischen VCP',

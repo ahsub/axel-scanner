@@ -34,7 +34,8 @@
            (Volumenrueckgang keine Bedingung, keine VCP-Bestaetigung). Pin ko-prompts.js v2.57.0
            → @7c5f011 (j1 angepasst, neu j7 Volatilitaetsbegriffe, j8 Modellwissen, j9 keine
            erfundenen Modellregeln, Momentum-Trade-off-Satz ersetzt). Auswahl, Scores, Gates
-           unveraendert. Q3 (Waehrung) folgt als eigener Schritt.
+           unveraendert. Q3: Kurswerte in KI-Prompts (openKiBriefing, Alpha Desk, Optionen) in
+           Boersenwaehrung ueber _px()/CCY_BY_SUFFIX statt festem "$" (Beleg s. Kommentar an _px()).
      v518: SUITE №81 Strategie-Ausgaben (01.12.2026, Prüf-Branch impl-81-strategie-ausgaben,
            [Nachtrag nach KI-Test 01.12.: Pin ko-prompts.js v2.56.1 → @6fabca4, Gleichstandsregel
            fuer gesamten Abschnitt 9.]
@@ -19568,7 +19569,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
   }).join('\n\n');
   const tickerList = top10.map(function(r, i) {
     var line = (i+1) + '. ' + r.sym
-      + ' Kurs:$' + (r.price ? r.price.toFixed(2) : '?')
+      + ' Kurs:' + _px(r.sym, r.price ? r.price.toFixed(2) : '?')
       + ' S:' + r.score
       + ' ' + r.bullCount + '/3'
       + ' SEPA:' + r.sepa
@@ -19591,7 +19592,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
     if(r.ma200 && r.price){
       var d200 = +((r.price - r.ma200) / r.ma200 * 100).toFixed(1);
       var ema200flag = d200 < -15 ? '🔴' : d200 < -5 ? '🟡' : d200 <= 5 ? '🟢' : d200 < 20 ? '🟡' : '🔴';
-      line += ' EMA200-Kurs:$' + r.ma200.toFixed(0) + '(' + (d200>=0?'+':'') + d200 + '%' + ema200flag + ')';
+      line += ' EMA200-Kurs:' + _px(r.sym, r.ma200.toFixed(0)) + '(' + (d200>=0?'+':'') + d200 + '%' + ema200flag + ')';
     }
     // RS-Rating vs S&P500 (Feld-Audit-Fund): rsRating (server-seitig, IBD-Stil
     // 0-99-Perzentil-Rating, aus market_aggregator.py/KV-Pfad) und rs (client-
@@ -19607,7 +19608,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
     // ATR + Strike-Berechnung (für EIC Options-Empfehlung)
     if(r.atr && r.price) {
       var strikeCSP = r.ma200 ? (r.ma200 - 1.5 * r.atr).toFixed(2) : null;
-      line += ' ATR:$' + r.atr.toFixed(2);
+      line += ' ATR:' + _px(r.sym, r.atr.toFixed(2));
       // GÜLTIGKEITSPRÜFUNG (Live-Test-Fund, EIC-csp_wheel-Erstlauf): bei
       // Titeln, deren Abstand Kurs↔EMA200 groesser als 1,5×ATR ist (z.B.
       // MCD -9,9%, LHX -13,4% unter EMA200), liefert die Formel einen
@@ -19617,7 +19618,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
       // "kein sinnvoller Wert" kennzeichnen, damit das Modell nicht
       // versehentlich einen Strike ueber dem Kurs als CSP-Strike zitiert.
       if(strikeCSP && parseFloat(strikeCSP) < r.price) {
-        line += ' Strike(EMA200-1.5×ATR):$' + strikeCSP;
+        line += ' Strike(EMA200-1.5×ATR):' + _px(r.sym, strikeCSP);
       } else if(strikeCSP) {
         line += ' Strike(EMA200-1.5×ATR):n/a (Formel liefert Wert über Kurs — Titel zu weit unter EMA200 fuer sinnvollen CSP-Strike)';
       }
@@ -19631,16 +19632,16 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
     if(r.revGrowth != null)   line += ' RG:' + (r.revGrowth>0?'+':'') + r.revGrowth + '%';
     if(r.fcfYield != null)    line += ' FCF-Y:' + r.fcfYield + '%';
     if(r.grossMargin != null) line += ' GM:' + r.grossMargin + '%';
-    if(r.high52w && r.low52w) line += ' [52W:$'+r.low52w.toFixed(0)+'-$'+r.high52w.toFixed(0)+']';
+    if(r.high52w && r.low52w) line += ' [52W:'+_px(r.sym, r.low52w.toFixed(0))+'-'+_px(r.sym, r.high52w.toFixed(0))+']';
     // KRITISCH: RSI + MACD + Bollinger + EMA50 + Volumen + Overheat
     if(r.rsi != null)       line += ' RSI:' + r.rsi.toFixed(1);
     if(r.histVal != null)   line += ' MACD:' + (r.histVal > 0 ? '+' : '') + r.histVal.toFixed(3);
     if(r.bbPos != null)     line += ' BB:' + Math.round(r.bbPos*100) + '%';
-    if(r.ma50 && r.price)   { var d50 = ((r.price-r.ma50)/r.ma50*100).toFixed(1); line += ' EMA50:$'+r.ma50.toFixed(0)+'('+d50+'%)'; }
+    if(r.ma50 && r.price)   { var d50 = ((r.price-r.ma50)/r.ma50*100).toFixed(1); line += ' EMA50:'+_px(r.sym, r.ma50.toFixed(0))+'('+d50+'%)'; }
     // sma150 (Feld-Audit-Fund): analog zu EMA50/EMA200-Kurs-Ausgabe oben —
     // Minervini-Stage-2-Kriterium nutzt explizit die 150-Tage-Linie, die bisher
     // trotz vorhandener Daten nie im Prompt-Text ankam.
-    if(r.sma150 && r.price) { var d150 = ((r.price-r.sma150)/r.sma150*100).toFixed(1); line += ' SMA150:$'+r.sma150.toFixed(0)+'('+d150+'%)'; }
+    if(r.sma150 && r.price) { var d150 = ((r.price-r.sma150)/r.sma150*100).toFixed(1); line += ' SMA150:'+_px(r.sym, r.sma150.toFixed(0))+'('+d150+'%)'; }
     if(r.volRatio != null)  line += ' VolR:' + (r.volRatio/100).toFixed(2) + 'x';
     if(r.overheat != null && r.overheat > 0) line += ' 🔥Overheat:' + r.overheat;
     if(r.obvSlope != null)  line += ' OBV:' + (r.obvSlope > 0 ? '▲' : '▼') + Math.abs(r.obvSlope).toFixed(2);
@@ -19765,7 +19766,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
 
   // Marktkontext-String bauen (wird an Strategie-Prompt übergeben)
   const DATA_LEGENDE = 'FELDERKLÄRUNG (NUR diese Felder sind verfügbar — nichts anderes verwenden!):\n'
-    + '  Kurs:$XX       = aktueller Handelskurs aus Scanner (EINZIGE Kursquelle)\n'
+    + '  Kurs:XX        = aktueller Handelskurs aus Scanner (EINZIGE Kursquelle) in Boersenwaehrung: $XX = USD; "XX EUR"/"XX SEK"/"XX AUD" = Euro/Kronen/austral. Dollar; "XX GBp" = britische PENCE (1/100 Pfund, NICHT Pfund); ohne Waehrungsangabe = Waehrung nicht belegt, dann keine Waehrung nennen. Gleiches gilt fuer alle weiteren Kurswerte der Zeile (EMA, SMA, ATR, 52W, Strike)\n'
     + '  S:XX           = Composite Score 0-100\n'
     + '  X/3            = Bullish-Signale (MACD/OBV/MA50)\n'
     + '  SEPA:X         = Minervini SEPA-Score 0-8\n'
@@ -19776,7 +19777,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
     + '  ★PutDebit-Setup = Markov bärisch UND IV hoch → Put-Kauf mit Prämienunterstützung\n'
     + '  ⚡LabelWarn = Markov Label-Verifikation fehlgeschlagen → Regime-Signal mit Vorsicht interpretieren\n'
     + '  ER:Xd          = Earnings in X Tagen\n'
-    + '  EMA200-Kurs:$XX= 200-Tage-EMA Kurswert (≠ Handelskurs!)\n'
+    + '  EMA200-Kurs:XX = 200-Tage-EMA Kurswert in Boersenwaehrung wie Kurs (≠ Handelskurs!)\n'
     + '  RS-Rating:XX   = Relative Staerke-Rating vs Gesamtmarkt, IBD-Stil-Perzentil-Rating (0-99, hoeher=staerker)\n'
     + '  RS:XX          = Relative Performance vs S&P500 in % (Live-Scan-Modus, ROH-Prozentwert, kann negativ sein — NICHT mit RS-Rating verwechseln)\n'
     + '  52W-H:X%       = Abstand vom 52-Wochen-Hoch\n'
@@ -19786,7 +19787,7 @@ async function openKiBriefing(defaultStrat, forceRefresh) {
     + '  Preisverengung-Ansatz(Nx, Verengung nicht erfuellt) = Kontraktionen erkannt, letzte Kontraktion aber NICHT enger als die vorherigen — NIEMALS als Preisverengung oder VCP werten\n'
     + '  Tightness:X%   = Kurs-Tightness-Kennzahl (je niedriger, desto enger die juengste Konsolidierung)\n'
     + '  IVP:XX%ile(YT) IV:Z% HV(20:A/50:B/100:C) = echtes IV-Perzentil (Y=Tage Historie), aktuelle IV, dahinterliegende historische Volatilitaeten ueber 20/50/100 Tage (Referenz zur Einordnung, ob Vola kurzfristig oder strukturell erhoeht/erniedrigt ist)\n'
-    + '  SMA150:$XX(Y%) = 150-Tage-Linie (Minervini Stage-2-Kriterium), Y%=Abstand Kurs zur Linie\n'
+    + '  SMA150:XX(Y%)  = 150-Tage-Linie in Boersenwaehrung wie Kurs (Minervini Stage-2-Kriterium), Y%=Abstand Kurs zur Linie\n'
     + '  [Strat:...]    = Strategie-Fit-Scores (>30) fuer: SEPA=Minervini, Swing=Swing-Pullback, MR=Mean-Reversion, Short⬇=Breakdown, Fade=Fading-Short, Breakout=Breakout, VCP=VCP-Setup-Score (numerischer Fit, ergaenzt die Preisverengung✓-Detailmetriken oben), KO=KO-Zertifikat-Long, Div=Dividend-Growth, Value=Value\n'
     + 'NICHT VERFÜGBAR (niemals erfinden): KGV, EPS, Umsatz, Dividende, Analystenziele\n\n';
 
@@ -26076,7 +26077,7 @@ async function runBestOptionsOpportunityKI() {
                      : 'Vol:--';
   var mkCtx = 'MARKTKONTEXT:\\nVIX: ' + (_getVixRobust() || '-') + '\\n' + _getMcmContextForPrompt()
     + '\n\nBESTER UNDERLYING ÜBER ALLE OPTIONS-STRATEGIEN (Gesamt-Score-Sieger):\n'
-    + best.sym + ' Kurs:$' + (best.price||'--')
+    + best.sym + ' Kurs:' + _px(best.sym, best.price||'--')
     + ' ' + _bestVolLabel
     + ' RSI:' + (best.rsi ? Math.round(best.rsi) : '--')
     + ' ATR:' + (best.atr||'--') + ' D200:' + (best.dist200!=null ? best.dist200+'%' : '--')
@@ -26164,12 +26165,12 @@ async function runOptionsKiBriefing(strat) {
         // statt einen unbrauchbaren Wert stillschweigend auszugeben.
         var _rawStrike = (t.ema200 != null && t.atr != null) ? (t.ema200 - 1.5 * t.atr) : null;
         var _strikeTxt = (_rawStrike != null && _rawStrike < t.price)
-          ? (' Strike(EMA200-1.5xATR):$' + _rawStrike.toFixed(2))
+          ? (' Strike(EMA200-1.5xATR):' + _px(t.sym, _rawStrike.toFixed(2)))
           : (_rawStrike != null)
             ? ' Strike(EMA200-1.5xATR):n/a(Wert über Kurs)'
             : '';
         return (i+1) + '. ' + t.sym
-          + ' Kurs:$' + (t.price||'--')
+          + ' Kurs:' + _px(t.sym, t.price||'--')
           + ' ' + _volLabel
           + ' RSI:' + (t.rsi ? Math.round(t.rsi) : '--')
           + ' ATR:' + (t.atr||'--')
@@ -26910,6 +26911,24 @@ async function runBestOpportunityKI() {
   showKoToast('Beste Chancen: ' + sel.groups.length + ' Strategie(n) ausgewertet');
 }
 
+// ── SUITE №82 Q3 (v519): Boersenwaehrung der Kurswerte in KI-Prompts ─────────
+// Vorher war "$" fest fuer alle Maerkte gesetzt. Beleg (02.12.2026): Die Yahoo-
+// Chart-API (Kursquelle des Aggregators ueber yfinance) meldet je Listing die
+// Waehrung; fuer alle Nicht-US-Listings des Universums und eine Stichprobe von
+// US-Listings (inkl. OTC) stimmten die UIQ-Kurse mit den Yahoo-Kursen in dieser
+// Waehrung ueberein: .DE/.PA/.MI/.MC/.BR = EUR, .AX = AUD, .ST = SEK,
+// .L = GBp (britische PENCE), ohne Suffix und Krypto (-USD) = USD.
+// Nur belegte Suffixe; ein unbekanntes Suffix erhaelt KEINE Waehrungsangabe.
+// homeMarket wird bewusst NICHT verwendet (s. SUITE №83). Identisch zu
+// generate_public_recommendations.js (CCY_BY_SUFFIX / px()).
+var CCY_BY_SUFFIX = { DE: 'EUR', PA: 'EUR', MI: 'EUR', MC: 'EUR', BR: 'EUR', AX: 'AUD', ST: 'SEK', L: 'GBp' };
+function _px(sym, v) {
+  var s = String(sym || '');
+  if (/-USD$/.test(s) || !/\.[A-Z]{1,3}$/.test(s)) return '$' + v;
+  var c = CCY_BY_SUFFIX[s.slice(s.lastIndexOf('.') + 1)];
+  return c ? (v + ' ' + c) : String(v);
+}
+
 // ── Gemeinsamer Kandidaten-Zeilenbau fuer Alpha-Desk-KI-Prompts (v517) ──────
 // Aus runAlphaLbKI() herausgeloest (inhaltlich unveraendert), damit
 // runBestOpportunityKI() (SUITE №80) dieselbe Feldliste nutzt statt einer
@@ -26922,7 +26941,7 @@ function _alphaTickerLine(t, i, lbKey, opts) {
   var line = (i+1) + '. ' + (t.sym||t.ticker||'?');
   line += ' ' + (_opt.compositeLabel || 'Score') + ':' + (t.score||'-');
   line += ' Grade:' + (t.grade||'-');
-  line += ' Kurs:$' + (t.price||'-');
+  line += ' Kurs:' + _px(t.sym || t.ticker, t.price||'-');
   line += ' RSI:' + (t.rsi ? Math.round(t.rsi) : '-');
   line += ' ATR:' + (t.atr ? t.atr.toFixed(2) : '-');
   if (t.hvp   != null) line += ' HVP:' + t.hvp + '%';
@@ -26930,8 +26949,8 @@ function _alphaTickerLine(t, i, lbKey, opts) {
   if (t.obvTrend != null) line += ' OBV:' + (t.obvTrend > 0 ? '+' : '') + t.obvTrend.toFixed(2);
   if (t.volRatio != null) line += ' VolRatio:' + t.volRatio.toFixed(2) + 'x';
   if (t.avgVol20 != null) line += ' AvgVol:' + Math.round(t.avgVol20/1000) + 'k';
-  if (t.ema50  != null && t.price) line += ' EMA50:$' + t.ema50.toFixed(2);
-  if (t.ema200 != null && t.price) line += ' EMA200:$' + t.ema200.toFixed(2);
+  if (t.ema50  != null && t.price) line += ' EMA50:' + _px(t.sym || t.ticker, t.ema50.toFixed(2));
+  if (t.ema200 != null && t.price) line += ' EMA200:' + _px(t.sym || t.ticker, t.ema200.toFixed(2));
   // ERGAENZT (Feld-Audit-Vollcheck, echter Fund, EIC-§23-Vorarbeit): ema200
   // und atr waren beide schon da, aber nie zu einem Strike-Vorschlag
   // verrechnet — das Modell haette das selbst tun muessen (Numeric-
@@ -26942,7 +26961,7 @@ function _alphaTickerLine(t, i, lbKey, opts) {
   if (t.ema200 != null && t.atr != null) {
     var _rawStrikeAlpha = t.ema200 - 1.5 * t.atr;
     if (t.price != null && _rawStrikeAlpha < t.price) {
-      line += ' Strike(EMA200-1.5xATR):$' + _rawStrikeAlpha.toFixed(2);
+      line += ' Strike(EMA200-1.5xATR):' + _px(t.sym || t.ticker, _rawStrikeAlpha.toFixed(2));
     } else {
       line += ' Strike(EMA200-1.5xATR):n/a(Wert über Kurs)';
     }
