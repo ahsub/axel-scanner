@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261201-v518">          
+<meta name="version" content="20261205-v519">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,21 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v519: Aufgabe uiq-public-auth (05.12.2026, Prüf-Branch review-uiq-public-auth,
+           Beschreibung ahsub/uiq-tracker docs/UIQ-PUBLIC-AUTH.md). Vier Abrufe beim
+           ko-sync-Worker scheiterten seit Monaten:
+           B1 _loadHomeSektorKondensat() und B2 loadSektorRS() riefen
+           /public/master_market_data ohne Bearer ab (401 seit Worker v2.1) — jetzt mit
+           _publicKvAuthHeaders(). B3 fetchDegradedStatus(): Bearer ergaenzt; die Route
+           /public/degraded_status kommt mit ko-sync-worker.js v2.7 (ko-aggregator,
+           Entscheidung E1-a) — vorher landete der Abruf mangels Route im /sync-Token-Gate
+           (401). Nebenfund aus v487 damit behoben. B4 _loadHomeMakroStrip(): Cache
+           market_strip_snapshot nicht mehr ueber KoSync (/sync/* lehnte den Key mit 400 ab,
+           nicht in ALLOWED_KEYS), sondern im localStorage (Key uiq_home_strip_cache,
+           Format {ts,data}, TTL unveraendert 3 h; Entscheidung E2-a). Gilt je Browserprofil,
+           nicht geraeteuebergreifend und nicht fuer alle Nutzer gemeinsam — einen
+           gemeinsamen Cache gab es ueber /sync/* nie (Key liegt je Token). Unveraendert:
+           loadMarketSnapshot() (ohne Aufrufer). Tests: tests/public-auth-519.test.js.
      v518: SUITE №81 Strategie-Ausgaben (01.12.2026, Prüf-Branch impl-81-strategie-ausgaben,
            [Nachtrag nach KI-Test 01.12.: Pin ko-prompts.js v2.56.1 → @6fabca4, Gleichstandsregel
            fuer gesamten Abschnitt 9.]
@@ -7523,9 +7538,14 @@ async function _loadHomeMover() {
   }
 }
 
-// ── Home-Makro-Strip: 2-4h KV-Cache (v283) ────────────────────────────────
+// ── Home-Makro-Strip: 2-4h Cache (v283, Speicherort seit v519 localStorage) ──
+// v519 (uiq-public-auth B4, Entscheidung E2-a): bisher KoSync.pull/push
+// ('market_strip_snapshot'); /sync/* lehnte den Key ab (400, nicht in ALLOWED_KEYS),
+// der Cache griff also nie. Jetzt localStorage: oeffentliche Kurse gehoeren nicht in
+// den persoenlichen Sync-Speicher. Gilt je Browserprofil (nicht geraeteuebergreifend,
+// nicht fuer alle Nutzer gemeinsam). Fehler beim Lesen/Schreiben -> wie ohne Cache.
 var HOME_STRIP_TTL_MS = 3 * 60 * 60 * 1000; // 3h Mittelwert aus 2-4h
-var HOME_STRIP_KV_KEY = 'market_strip_snapshot';
+var HOME_STRIP_LS_KEY = 'uiq_home_strip_cache';
 
 function _applyHomeStripValues(vals) {
   var map = { sp:'hm-sp', nq:'hm-nq', dax:'hm-dax', oil:'hm-oil', gold:'hm-gold' };
@@ -7542,31 +7562,41 @@ function _applyHomeStripValues(vals) {
   }
 }
 
-async function _loadHomeMakroStrip() {
-  // 1) KV-Cache prüfen
+function _readHomeStripCache() {
   try {
-    if (typeof KoSync !== 'undefined') {
-      var cached = await KoSync.pull(HOME_STRIP_KV_KEY);
-      if (cached && cached.data && cached.ts && (Date.now() - cached.ts) < HOME_STRIP_TTL_MS) {
-        _applyHomeStripValues(cached.data);
-        return; // frisch genug — kein Live-Load nötig
-      }
-      // Auch bei abgelaufenem Cache: sofort anzeigen (besser als '—'),
-      // während im Hintergrund neu geladen wird
-      if (cached && cached.data) _applyHomeStripValues(cached.data);
-    }
-  } catch(e) { console.log('[HomeMakroStrip] KV-Read fehlgeschlagen:', e.message); }
+    var raw = localStorage.getItem(HOME_STRIP_LS_KEY);
+    if (!raw) return null;
+    var c = JSON.parse(raw);
+    if (!c || typeof c.ts !== 'number' || !c.data || typeof c.data !== 'object') return null;
+    return c;
+  } catch(e) { return null; }
+}
 
-  // 2) Cache fehlt/abgelaufen → live laden (nur diese eine Instanz tut das)
+function _writeHomeStripCache(vals) {
+  try {
+    localStorage.setItem(HOME_STRIP_LS_KEY, JSON.stringify({ ts: Date.now(), data: vals }));
+  } catch(e) { console.log('[HomeMakroStrip] Cache-Write fehlgeschlagen:', e.message); }
+}
+
+async function _loadHomeMakroStrip() {
+  // 1) Lokalen Cache pruefen
+  var cached = _readHomeStripCache();
+  if (cached) {
+    var age = Date.now() - cached.ts;
+    if (age >= 0 && age < HOME_STRIP_TTL_MS) {
+      _applyHomeStripValues(cached.data);
+      return; // frisch genug — kein Live-Load noetig
+    }
+    // Abgelaufen: sofort anzeigen (besser als '—'), dann neu laden
+    _applyHomeStripValues(cached.data);
+  }
+
+  // 2) Cache fehlt/abgelaufen/ungueltig → live laden und zurueckschreiben
   try {
     var vals = await _fetchHomeStripLive();
     if (vals) {
       _applyHomeStripValues(vals);
-      if (typeof KoSync !== 'undefined') {
-        KoSync.push(HOME_STRIP_KV_KEY, vals).catch(function(e){
-          console.log('[HomeMakroStrip] KV-Write fehlgeschlagen:', e.message);
-        });
-      }
+      _writeHomeStripCache(vals);
     }
   } catch(e) { console.log('[HomeMakroStrip] Live-Load fehlgeschlagen:', e.message); }
 }
@@ -18484,7 +18514,8 @@ async function _loadHomeSektorKondensat() {
   try {
     var kvUrl = (typeof KoConfig !== 'undefined' ? KoConfig.api.koSync : 'https://ko-sync.ahildebrand.workers.dev')
               + '/public/master_market_data';
-    var kvResp = await fetch(kvUrl, { cache: 'no-store' });
+    // v519 (uiq-public-auth B1): Bearer wie alle /public/*-Abrufe (Worker >= v2.1)
+    var kvResp = await fetch(kvUrl, { cache: 'no-store', headers: _publicKvAuthHeaders() });
     if (!kvResp.ok) throw new Error('KV nicht erreichbar');
     var kvResp2 = await kvResp.json();
     var kvData  = kvResp2.data || kvResp2;
@@ -18539,7 +18570,8 @@ async function loadSektorRS() {
   try {
     var kvUrl  = (typeof KoConfig !== 'undefined' ? KoConfig.api.koSync : 'https://ko-sync.ahildebrand.workers.dev')
                + '/public/master_market_data';
-    var kvResp = await fetch(kvUrl, { cache: 'no-store' });
+    // v519 (uiq-public-auth B2): Bearer wie alle /public/*-Abrufe (Worker >= v2.1)
+    var kvResp = await fetch(kvUrl, { cache: 'no-store', headers: _publicKvAuthHeaders() });
     if (kvResp.ok) {
       var kvResp2 = await kvResp.json();
       var kvData   = kvResp2.data || kvResp2;   // Worker gibt {key, data, updated_at}
@@ -21108,7 +21140,8 @@ function checkDataFreshness(meta) {
 async function fetchDegradedStatus() {
   try {
     var koSync = (typeof KoConfig !== 'undefined') ? KoConfig.api.koSync : 'https://ko-sync.ahildebrand.workers.dev';
-    var r = await fetch(koSync + '/public/degraded_status', { cache: 'no-store' });
+    // v519 (uiq-public-auth B3): Bearer ergaenzt; Route seit ko-sync-worker.js v2.7
+    var r = await fetch(koSync + '/public/degraded_status', { cache: 'no-store', headers: _publicKvAuthHeaders() });
     if (!r.ok) return null;
     var resp = await r.json();
     return resp.data || resp;
