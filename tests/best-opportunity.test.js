@@ -35,7 +35,7 @@ function slice(src, startMarker, endMarker) {
 }
 const code =
   slice(html, '// ── SUITE №80: Alpha Desk „Beste Chancen“', 'function _bestOppEsc(') + '\n' +
-  slice(html, 'function _alphaTickerLine(', 'async function runAlphaLbKI()');
+  slice(html, '// ── SUITE №82 Q3 (v520): Boersenwaehrung', 'async function runAlphaLbKI()');
 const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(code + '\nthis.selectBestOpportunities=selectBestOpportunities;this.bestOppForeignTickers=bestOppForeignTickers;'
@@ -231,7 +231,9 @@ if (basePath && snapLbs) {
     const tickers = (snapLbs[lbKey] || []).slice(0, 15);
     oc._alphaLB = lbKey; oc.tickers = tickers;
     const oldLines = vm.runInContext(loop + '\ntickerLines;', oc);
-    const newLines = tickers.map((t, i) => _alphaTickerLine(t, i, lbKey)).join('\n');
+    // SUITE №82 Q3 (v520): Waehrungsformat fuer den Vergleich auf das alte "$"-Format zuruecksetzen
+    const newLines = tickers.map((t, i) => _alphaTickerLine(t, i, lbKey)).join('\n')
+      .replace(/([0-9][0-9.,]*|-|--) (EUR|SEK|AUD|GBp)(?=[\s()\]\-,]|$)/g, '$$$1');
     if (oldLines !== newLines) allSame = false;
     n += tickers.length;
   });
