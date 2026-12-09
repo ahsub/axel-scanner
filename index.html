@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261205-v519">          
+<meta name="version" content="20261209-v519.1">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,19 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v519.1: uiq-tracker #91 (09.12.2026), Veraltet-Banner (_checkDataFreshnessDateHeuristic):
+           1. US_HOLIDAYS um die NYSE-Feiertage 2027 ergaenzt (Quelle nyse.com/markets/
+              hours-calendars, abgerufen 09.12.2026); ohne sie meldete das Banner an
+              US-Feiertagen 2027 faelschlich "veraltet". Gueltigkeitsgrenze
+              US_HOLIDAYS_VALID_THROUGH; danach ergaenzt das Banner einen Hinweis.
+           2. Zeitzonenfehler: die Heuristik rechnet in UTC, isTradingDay() prueft den
+              Wochentag aber mit lokalem getDay(). Neue Funktion isTradingDayUTC()
+              (Wochentag und Feiertag aus dem UTC-Datum) nur fuer die Heuristik; das
+              Ergebnis ist damit von der Browser-Zeitzone unabhaengig. isTradingDay()
+              (Scheduler, lokale Zeit) bleibt unveraendert.
+           3. Kommentar der Heuristik auf den heutigen Zeitplan korrigiert (Nachboersenlauf
+              22:00 UTC, Watchdog 04:15/13:45 UTC); Stichzeit 03:37 UTC unveraendert.
+           Basis: v519 (3838ae8). Test: tests/banner-91.test.js.
      v519: Aufgabe uiq-public-auth (05.12.2026, Prüf-Branch review-uiq-public-auth,
            Beschreibung ahsub/uiq-tracker docs/UIQ-PUBLIC-AUTH.md). Vier Abrufe beim
            ko-sync-Worker scheiterten seit Monaten:
@@ -21091,13 +21104,20 @@ function schedulerSaveCfg(cfg) {
   localStorage.setItem(SCHEDULER_KEY, JSON.stringify(cfg));
 }
 
-// US-Börsenfeiertage 2025/2026 (yyyy-mm-dd)
+// US-Börsenfeiertage 2025–2027 (NYSE, ganztägig geschlossen; yyyy-mm-dd).
+// 2027 ergänzt in v519.1 (uiq-tracker #91), Quelle: nyse.com/markets/hours-calendars,
+// abgerufen 09.12.2026 (beobachtete Termine: 18.06., 05.07., 24.12.2027).
+// Verkürzte Sitzungen (z. B. Tag nach Thanksgiving) sind Handelstage und fehlen hier bewusst.
+// Liste vor Ablauf von US_HOLIDAYS_VALID_THROUGH um das Folgejahr ergänzen.
 var US_HOLIDAYS = [
   '2025-01-01','2025-01-20','2025-02-17','2025-04-18','2025-05-26',
   '2025-06-19','2025-07-04','2025-09-01','2025-11-27','2025-12-25',
   '2026-01-01','2026-01-19','2026-02-16','2026-04-03','2026-05-25',
-  '2026-06-19','2026-07-03','2026-09-07','2026-11-26','2026-12-25'
+  '2026-06-19','2026-07-03','2026-09-07','2026-11-26','2026-12-25',
+  '2027-01-01','2027-01-18','2027-02-15','2027-03-26','2027-05-31',
+  '2027-06-18','2027-07-05','2027-09-06','2027-11-25','2027-12-24'
 ];
+var US_HOLIDAYS_VALID_THROUGH = '2027-12-31';
 
 function isTradingDay(date) {
   var day = date.getDay(); // 0=So, 6=Sa
@@ -21105,6 +21125,14 @@ function isTradingDay(date) {
   // ISO-Datum für Feiertagsvergleich
   var iso = date.toISOString().slice(0, 10);
   return US_HOLIDAYS.indexOf(iso) === -1;
+}
+// v519.1 (#91): Handelstag nach UTC-Kalenderdatum — Wochentag UND Feiertag aus UTC.
+// Für die Banner-Heuristik, die durchgehend in UTC rechnet. isTradingDay() oben
+// bleibt für den Scheduler (lokale Uhrzeit) unverändert.
+function isTradingDayUTC(date) {
+  var day = date.getUTCDay(); // 0=So, 6=Sa
+  if (day === 0 || day === 6) return false;
+  return US_HOLIDAYS.indexOf(date.toISOString().slice(0, 10)) === -1;
 }
 function checkDataFreshness(meta) {
   var banner = document.getElementById('data-staleness-banner');
@@ -21152,6 +21180,13 @@ async function fetchDegradedStatus() {
 }
 
 function _checkDataFreshnessDateHeuristic(meta, banner) {
+  // STAND v519.1 (09.12.2026, uiq-tracker #91): Der Kommentar unten beschreibt den
+  // Zeitplan vom 03.09.2026 und ist überholt. Heute: Nachbörsenlauf 22:00 UTC Mo–Fr
+  // (GitHub-Zeitplan, häufig verspätet) und Cloudflare-Watchdog 04:15 / 13:45 UTC als
+  // Nachholweg (UIQ-AUSLOESER-85). Die Stichzeit 03:37 UTC bleibt unverändert: Ab dann
+  // wird der Schlusskurs des Vortags (bzw. letzten Handelstags) erwartet. Die Suche nach
+  // dem Handelstag läuft jetzt über isTradingDayUTC() — vorher prüfte isTradingDay() den
+  // Wochentag in Browser-Ortszeit, was nahe 00:00 UTC in beide Richtungen falsch lag.
   // KORRIGIERT (03.09.2026, Axel-Fund — GHA-Run zweimal nachweislich fehlerfrei
   // gelaufen, Banner trotzdem faelschlich "veraltet"): die alte cutoffHour=15-
   // Logik ging davon aus, dass kurz nach dem ~13:30-UTC-Lauf bereits der
@@ -21172,14 +21207,17 @@ function _checkDataFreshnessDateHeuristic(meta, banner) {
     (now.getUTCHours() === firstRunHour && now.getUTCMinutes() >= firstRunMin);
   if (!afterFirstRunToday) d.setUTCDate(d.getUTCDate() - 1);
   d.setUTCDate(d.getUTCDate() - 1); // Fruehlauf traegt den VORTag-Schlusskurs
-  while (!isTradingDay(d)) d.setUTCDate(d.getUTCDate() - 1);
+  while (!isTradingDayUTC(d)) d.setUTCDate(d.getUTCDate() - 1);
   var expected = d.toISOString().slice(0, 10);
 
   if (meta.last_trading_day < expected) {
     banner.style.display = 'block';
     banner.innerHTML = '⚠️ Daten veraltet — letzter Handelstag im System: ' +
       meta.last_trading_day + ' (erwartet: ' + expected + '). ' +
-      'Aggregator-Run vermutlich fehlgeschlagen — bitte GitHub Actions prüfen.';
+      'Aggregator-Run vermutlich fehlgeschlagen — bitte GitHub Actions prüfen.' +
+      (expected > US_HOLIDAYS_VALID_THROUGH
+        ? ' (Hinweis: US-Feiertagsliste nur bis ' + US_HOLIDAYS_VALID_THROUGH + ' gepflegt — Meldung kann an einem Feiertag falsch sein.)'
+        : '');
   } else {
     banner.style.display = 'none';
   }
