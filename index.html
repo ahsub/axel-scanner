@@ -37,6 +37,10 @@
            referenceDay = briefingReferenceDayUTC(jetzt) (Regel wie ko-watchdog.js:
            21:30 UTC, isTradingDayUTC); ohne das Feld briefingMeta unveraendert die alte
            Regel; ein vorhandenes, aber unvollstaendiges briefingMeta ist nie verwendbar.
+           Ohne verifizierten Stand fuer den Referenztag (Entscheidung Axel 11.12.2026: dann
+           kein Server-Briefing) zeigen Home-Panel und Tearsheet den Hinweis "Kein
+           verifizierter Marktstand fuer den Referenztag … – Server-Briefing nicht
+           verfuegbar." (_briefingCacheNotice), sofern kein eigenes Briefing erzeugt wurde.
            Basis: v519.1 (2c4eee7). Test: tests/briefing-cache-112.test.js.
      v519.1: uiq-tracker #91 (09.12.2026), Veraltet-Banner (_checkDataFreshnessDateHeuristic):
            1. US_HOLIDAYS um die NYSE-Feiertage 2027 ergaenzt (Quelle nyse.com/markets/
@@ -7376,6 +7380,13 @@ function renderHomeLanding() {
       txtEl.style.color = 'var(--text2)';
     }
     if (timeEl) timeEl.textContent = '⚠ Letzter Versuch fehlgeschlagen (' + (cached.time||'—') + ' Uhr) — Neu versuchen';
+  } else if (cached && cached.kiBriefingNotice) {
+    // v519.2 (#112): kein verifizierter Marktstand fuer den Referenztag
+    if (txtEl) {
+      txtEl.textContent = cached.kiBriefingNotice;
+      txtEl.style.color = 'var(--text3)';
+    }
+    if (timeEl) timeEl.textContent = 'ℹ ' + cached.kiBriefingNotice;
   } else {
     if (txtEl) {
       txtEl.textContent = 'Noch kein Briefing heute. Autostart läuft beim nächsten Programm-Start.';
@@ -21173,6 +21184,15 @@ function _briefingCacheUsable(snap, now) {
   }
   return String(snap.generated).slice(0, 10) === now.toISOString().slice(0, 10);
 }
+// v519.2 (#112, Entscheidung Axel 11.12.2026): Gibt es fuer den Referenztag keinen
+// verifizierten (kanonischen) Stand, wird das kenntlich gemacht statt still zu fehlen.
+// Nur fuer Inhalte mit dem Feld briefingMeta (Aggregator ab v5.50.0); sonst null.
+function _briefingCacheNotice(snap, now) {
+  if (!snap || !Object.prototype.hasOwnProperty.call(snap, 'briefingMeta')) return null;
+  if (_briefingCacheUsable(snap, now)) return null;
+  return 'Kein verifizierter Marktstand für den Referenztag ' + briefingReferenceDayUTC(now) +
+    ' – Server-Briefing nicht verfügbar.';
+}
 function checkDataFreshness(meta) {
   var banner = document.getElementById('data-staleness-banner');
   if (!banner || !meta || !meta.last_trading_day) return;
@@ -24368,6 +24388,7 @@ async function runMorningBriefing(forceRefresh) {
         if (_snapData.ok && _snapData.briefing && _snapData.generated) {
           // v519.2 (#112): Gueltigkeit nach Referenz-Handelstag (briefingMeta), Altbestand
           // weiter nach UTC-Kalenderdatum — s. _briefingCacheUsable().
+          results.kiBriefingNotice = _briefingCacheNotice(_snapData, new Date());
           if (_briefingCacheUsable(_snapData, new Date())) {
             results.kiBriefing       = _snapData.briefing;
             results.kiBriefingFailed = false;
@@ -24819,7 +24840,7 @@ function _applyMorningResults(results) {
     fb.innerHTML = '<div style="background:var(--bg2);border-radius:12px;padding:1.5rem;max-width:500px;width:100%">'
       + '<div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:1rem">Morning Briefing Zusammenfassung</div>'
       + '<pre style="font-size:11px;color:var(--text);white-space:pre-wrap;line-height:1.6">'
-      + (results.kiBriefing || 'Keine Markt-Einschätzung verfügbar') + '</pre>'
+      + (results.kiBriefing || results.kiBriefingNotice || 'Keine Markt-Einschätzung verfügbar') + '</pre>'
       + '<button onclick="closeTearsheet()" style="margin-top:1rem;padding:6px 16px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;font-size:12px">Schließen</button>'
       + '</div>';
     document.body.appendChild(fb);
@@ -25299,7 +25320,9 @@ function showMorningTearsheet(results) {
         + '⏱ Die Ampelfarben in diesem Text spiegeln den Marktkontext von ' + results.time + ' Uhr wider (Briefing-Erstellungszeit) — sie bleiben bis zum nächsten Briefing-Abruf eingefroren. Die Live-Ampel im Übersichts-Tab zeigt den aktuellen Stand. Abweichungen zwischen KI-Text und Live-Ampel sind möglich wenn MCM-Context-Downgrades nach Briefing-Erstellung aktiv wurden.'
         + '</div>' : '')
       + '<div id="ts-ki-text" style="font-size:12px;color:var(--text);line-height:1.8;white-space:pre-wrap;min-height:120px">'
-        + (results.kiBriefing || '<span style="color:var(--text3)">KI-Token nicht gesetzt — Markt-Einschätzung nicht verfügbar.</span>')
+        + (results.kiBriefing || (results.kiBriefingNotice
+            ? '<span style="color:var(--text3)">' + results.kiBriefingNotice + '</span>'
+            : '<span style="color:var(--text3)">KI-Token nicht gesetzt — Markt-Einschätzung nicht verfügbar.</span>'))
       + '</div>'
       + '<div id="ts-simple-result" style="display:none;margin-top:.75rem;padding:.75rem;background:var(--bg3);border-radius:8px;border-left:2px solid var(--accent)">'
         + '<div style="font-size:9px;color:var(--text3);letter-spacing:1px;margin-bottom:.4rem">KURZ UND BÜNDIG · KI-UMFORMULIERUNG</div>'

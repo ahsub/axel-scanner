@@ -15,6 +15,8 @@
  *   C3b Vorhandenes, aber unvollstaendiges briefingMeta ({}, nur role, null, falscher Typ)
  *      ist nie verwendbar, auch bei generated = heute (REVIEW-03).
  *   C4 Altbestand ohne das Feld briefingMeta: bisherige Regel (generated = heutiger UTC-Tag).
+ *   C5 Hinweis "Kein verifizierter Marktstand …" nur bei Inhalten mit briefingMeta ohne gueltigen
+ *      Stand (Entscheidung Axel 11.12.2026).
  * Aufruf: node tests/briefing-cache-112.test.js     Exit 1 bei jedem Fehler.
  * Gegenprobe: INDEX_PATH=<index.html v519.1> node tests/briefing-cache-112.test.js (muss scheitern)
  */
@@ -62,10 +64,10 @@ function grab(name, kind) {
   return src.slice(start, i + 1);
 }
 const code = [grab('US_HOLIDAYS', 'var'), grab('isTradingDayUTC'), grab('BRIEFING_SESSION_CUTOFF_UTC', 'var'),
-  grab('briefingReferenceDayUTC'), grab('_briefingCacheUsable')].join('\n');
+  grab('briefingReferenceDayUTC'), grab('_briefingCacheUsable'), grab('_briefingCacheNotice')].join('\n');
 const sb = {};
 vm.createContext(sb);
-vm.runInContext(code + '\nthis.R = briefingReferenceDayUTC; this.U = _briefingCacheUsable;', sb);
+vm.runInContext(code + '\nthis.R = briefingReferenceDayUTC; this.U = _briefingCacheUsable; this.N = _briefingCacheNotice;', sb);
 
 // Watchdog-Funktion laden
 const wsrc = fs.readFileSync(watchdogPath, 'utf8').replace(/export default/, 'const __def =');
@@ -130,6 +132,14 @@ for (const [lbl, bm] of [['{}', {}], ['nur role rejected', { role: 'rejected' }]
 const legacy = { ok: true, briefing: 'x', generated: '2026-12-12T04:17:42Z' };
 check('C4 Altbestand heute', sb.U(legacy, at('2026-12-12T08:00:00Z')) === true);
 check('C4 Altbestand gestern', sb.U(legacy, at('2026-12-13T08:00:00Z')) === false);
+
+// C5 Hinweis ohne verifizierten Stand (Entscheidung Axel 11.12.2026)
+const thu = JSON.parse(JSON.stringify(fri)); thu.briefingMeta.referenceDay = '2026-12-10';
+check('C5 kein Hinweis bei gueltigem Stand', sb.N(fri, at('2026-12-12T08:00:00Z')) === null);
+check('C5 Hinweis bei Vortagsstand', sb.N(thu, at('2026-12-12T08:00:00Z')) ===
+  'Kein verifizierter Marktstand für den Referenztag 2026-12-11 – Server-Briefing nicht verfügbar.');
+check('C5 kein Hinweis bei Altbestand ohne briefingMeta', sb.N(legacy, at('2026-12-13T08:00:00Z')) === null);
+check('C5 kein Hinweis ohne Snapshot', sb.N(null, at('2026-12-12T08:00:00Z')) === null);
 
 console.log('RESULT ' + results.join(','));
 process.exit(fails ? 1 : 0);
