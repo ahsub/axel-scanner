@@ -35,7 +35,8 @@
            den Freitagabend-Stand am Samstag und Montagmorgen verworfen. Neu:
            _briefingCacheUsable() — mit briefingMeta gueltig, wenn role 'canonical' und
            referenceDay = briefingReferenceDayUTC(jetzt) (Regel wie ko-watchdog.js:
-           21:30 UTC, isTradingDayUTC); ohne briefingMeta unveraendert die alte Regel.
+           21:30 UTC, isTradingDayUTC); ohne das Feld briefingMeta unveraendert die alte
+           Regel; ein vorhandenes, aber unvollstaendiges briefingMeta ist nie verwendbar.
            Basis: v519.1 (2c4eee7). Test: tests/briefing-cache-112.test.js.
      v519.1: uiq-tracker #91 (09.12.2026), Veraltet-Banner (_checkDataFreshnessDateHeuristic):
            1. US_HOLIDAYS um die NYSE-Feiertage 2027 ergaenzt (Quelle nyse.com/markets/
@@ -21158,12 +21159,17 @@ function briefingReferenceDayUTC(now) {
 // Ab Aggregator v5.50.0 traegt es briefingMeta: der Lese-Schluessel zeigt den kanonischen
 // Stand eines Handelstags und wird von spaeteren Laeufen nicht mehr ueberschrieben.
 // Gueltig, wenn role 'canonical' und referenceDay = aktueller Referenz-Handelstag.
-// Ohne briefingMeta (Aggregator bis v5.49.0): bisherige Regel, generated am heutigen UTC-Tag.
+// Ohne das Feld briefingMeta (Aggregator bis v5.49.0): bisherige Regel, generated am heutigen
+// UTC-Tag. Ein vorhandenes, aber unvollstaendiges briefingMeta ist nie verwendbar.
+// Grenze: Client-Feiertagsliste bis US_HOLIDAYS_VALID_THROUGH (2027); vorher ergaenzen.
 function _briefingCacheUsable(snap, now) {
   if (!snap || !snap.ok || !snap.briefing || !snap.generated) return false;
-  var bm = snap.briefingMeta;
-  if (bm && bm.referenceDay) {
-    return bm.role === 'canonical' && bm.referenceDay === briefingReferenceDayUTC(now);
+  // REVIEW-03: Sobald das Feld briefingMeta existiert (auch leer/unvollstaendig), gilt
+  // ausschliesslich die neue Regel; nur ohne das Feld (Aggregator bis v5.49.0) die alte.
+  if (Object.prototype.hasOwnProperty.call(snap, 'briefingMeta')) {
+    var bm = snap.briefingMeta;
+    return !!(bm && typeof bm === 'object' && bm.role === 'canonical' &&
+              typeof bm.referenceDay === 'string' && bm.referenceDay === briefingReferenceDayUTC(now));
   }
   return String(snap.generated).slice(0, 10) === now.toISOString().slice(0, 10);
 }

@@ -12,7 +12,9 @@
  *   C2 Kanonischer Freitagsstand (referenceDay 2026-12-11) gilt Sa 12.12., So 13.12. und
  *      Mo 14.12. bis 21:29 UTC; ab Mo 21:30 UTC nicht mehr.
  *   C3 role 'late'/'rejected', aelterer referenceDay, fehlendes Briefing -> nicht verwendbar.
- *   C4 Altbestand ohne briefingMeta: bisherige Regel (generated = heutiger UTC-Tag).
+ *   C3b Vorhandenes, aber unvollstaendiges briefingMeta ({}, nur role, null, falscher Typ)
+ *      ist nie verwendbar, auch bei generated = heute (REVIEW-03).
+ *   C4 Altbestand ohne das Feld briefingMeta: bisherige Regel (generated = heutiger UTC-Tag).
  * Aufruf: node tests/briefing-cache-112.test.js     Exit 1 bei jedem Fehler.
  * Gegenprobe: INDEX_PATH=<index.html v519.1> node tests/briefing-cache-112.test.js (muss scheitern)
  */
@@ -113,6 +115,16 @@ check('C3 aelterer referenceDay', sb.U(old, now) === false);
 check('C3 ohne Briefing', sb.U(nob, now) === false);
 check('C3 ok false', sb.U(nok, now) === false);
 check('C3 null', sb.U(null, now) === false);
+
+// C3b (REVIEW-03): vorhandenes, aber unvollstaendiges briefingMeta -> nie verwendbar,
+// auch wenn generated heute ist
+const todayGen = { ok: true, briefing: 'x', generated: '2026-12-12T04:17:42Z' };
+const at12 = at('2026-12-12T08:00:00Z');
+for (const [lbl, bm] of [['{}', {}], ['nur role rejected', { role: 'rejected' }], ['nur role canonical', { role: 'canonical' }],
+                          ['null', null], ['referenceDay Zahl', { role: 'canonical', referenceDay: 20261211 }]]) {
+  const x = Object.assign({}, todayGen, { briefingMeta: bm });
+  check('C3b briefingMeta ' + lbl, sb.U(x, at12) === false);
+}
 
 // C4
 const legacy = { ok: true, briefing: 'x', generated: '2026-12-12T04:17:42Z' };
