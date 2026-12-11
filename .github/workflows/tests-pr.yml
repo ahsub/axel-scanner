@@ -54,7 +54,8 @@ jobs:
           # Neue Testdateien hier ergaenzen; bewusst nicht automatisch: strategy-output-81.
           REQUIRED="banner-91 best-opportunity public-auth-519"
           EXCLUDED="strategy-output-81"
-          for r in $REQUIRED; do
+          # auch die Ausnahme muss vorhanden sein: sie laeuft lokal mit Snapshot (REVIEW-03)
+          for r in $REQUIRED $EXCLUDED; do
             test -f "tests/$r.test.js" || { echo "FEHLER: Pflicht-Testdatei fehlt: tests/$r.test.js"; exit 1; }
           done
           total=0; n=0; ex=0
