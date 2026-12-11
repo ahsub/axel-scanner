@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261209-v519.1">          
+<meta name="version" content="20261211-v519.2">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,15 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
+           v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
+           (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
+           ueberschrieben. Die bisherige Pruefung "generated = heutiger UTC-Tag" haette
+           den Freitagabend-Stand am Samstag und Montagmorgen verworfen. Neu:
+           _briefingCacheUsable() — mit briefingMeta gueltig, wenn role 'canonical' und
+           referenceDay = briefingReferenceDayUTC(jetzt) (Regel wie ko-watchdog.js:
+           21:30 UTC, isTradingDayUTC); ohne briefingMeta unveraendert die alte Regel.
+           Basis: v519.1 (2c4eee7). Test: tests/briefing-cache-112.test.js.
      v519.1: uiq-tracker #91 (09.12.2026), Veraltet-Banner (_checkDataFreshnessDateHeuristic):
            1. US_HOLIDAYS um die NYSE-Feiertage 2027 ergaenzt (Quelle nyse.com/markets/
               hours-calendars, abgerufen 09.12.2026); ohne sie meldete das Banner an
@@ -21134,6 +21143,30 @@ function isTradingDayUTC(date) {
   if (day === 0 || day === 6) return false;
   return US_HOLIDAYS.indexOf(date.toISOString().slice(0, 10)) === -1;
 }
+// v519.2 (uiq-tracker #112): Referenz-Handelstag wie referenceTradingDay() in
+// ko-aggregator workers/ko-watchdog/ko-watchdog.js und _reference_trading_day() im
+// Aggregator (v5.50.0): vor 21:30 UTC gilt der Vortag als Kandidat, dann rueckwaerts
+// (max. 14 Schritte) bis zum Handelstag nach isTradingDayUTC().
+var BRIEFING_SESSION_CUTOFF_UTC = '21:30';
+function briefingReferenceDayUTC(now) {
+  var d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  if (now.toISOString().slice(11, 16) < BRIEFING_SESSION_CUTOFF_UTC) d.setUTCDate(d.getUTCDate() - 1);
+  for (var i = 0; i < 14 && !isTradingDayUTC(d); i++) d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+// v519.2 (#112): Darf das serverseitige Briefing (KV daily_market_snapshot) verwendet werden?
+// Ab Aggregator v5.50.0 traegt es briefingMeta: der Lese-Schluessel zeigt den kanonischen
+// Stand eines Handelstags und wird von spaeteren Laeufen nicht mehr ueberschrieben.
+// Gueltig, wenn role 'canonical' und referenceDay = aktueller Referenz-Handelstag.
+// Ohne briefingMeta (Aggregator bis v5.49.0): bisherige Regel, generated am heutigen UTC-Tag.
+function _briefingCacheUsable(snap, now) {
+  if (!snap || !snap.ok || !snap.briefing || !snap.generated) return false;
+  var bm = snap.briefingMeta;
+  if (bm && bm.referenceDay) {
+    return bm.role === 'canonical' && bm.referenceDay === briefingReferenceDayUTC(now);
+  }
+  return String(snap.generated).slice(0, 10) === now.toISOString().slice(0, 10);
+}
 function checkDataFreshness(meta) {
   var banner = document.getElementById('data-staleness-banner');
   if (!banner || !meta || !meta.last_trading_day) return;
@@ -24327,10 +24360,9 @@ async function runMorningBriefing(forceRefresh) {
       if (_snapResp.ok) {
         var _snapData = await _snapResp.json();
         if (_snapData.ok && _snapData.briefing && _snapData.generated) {
-          // Nur verwenden wenn Snapshot von heute (UTC)
-          var _snapDate = (_snapData.generated || '').slice(0, 10);
-          var _todayUtc = new Date().toISOString().slice(0, 10);
-          if (_snapDate === _todayUtc) {
+          // v519.2 (#112): Gueltigkeit nach Referenz-Handelstag (briefingMeta), Altbestand
+          // weiter nach UTC-Kalenderdatum — s. _briefingCacheUsable().
+          if (_briefingCacheUsable(_snapData, new Date())) {
             results.kiBriefing       = _snapData.briefing;
             results.kiBriefingFailed = false;
             _snapshotUsed = true;
