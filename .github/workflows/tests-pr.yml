@@ -1,0 +1,55 @@
+name: Tests (Pull Request)
+
+# Arbeitsmanifest Punkt CI (Entscheidung Axel 11.12.2026): Jeder Pull Request nach
+# main fuehrt die Offline-Tests auf dem PR-Stand aus. Keine Secrets, nur Lesezugriff;
+# Bereitstellung (manueller Upload) bleibt unberuehrt.
+# Nicht automatisch: tests/strategy-output-81.test.js (braucht --snapshot/--old/--new
+# und einen echten API-Aufruf) — wird als "nicht ausgefuehrt" ausgegeben.
+# briefing-cache-112.test.js vergleicht mit dem Watchdog aus ahsub/ko-aggregator (main).
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ko-aggregator (Watchdog-Referenz fuer briefing-cache-112)
+        uses: actions/checkout@v4
+        with:
+          repository: ahsub/ko-aggregator
+          ref: main
+          path: ko-aggregator
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Offline-Tests
+        env:
+          WATCHDOG_PATH: ${{ github.workspace }}/ko-aggregator/workers/ko-watchdog/ko-watchdog.js
+        run: |
+          set -e
+          n=0
+          for f in tests/*.test.js; do
+            case "$f" in
+              tests/strategy-output-81.test.js)
+                echo "== NICHT AUSGEFUEHRT: $f (braucht Snapshot und API, s. Dateikopf)"; continue ;;
+            esac
+            echo "== node $f"
+            node "$f"
+            n=$((n+1))
+          done
+          echo "== $n Testdateien ausgefuehrt"
+          test "$n" -ge 4
