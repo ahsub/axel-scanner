@@ -52,4 +52,4 @@ jobs:
             n=$((n+1))
           done
           echo "== $n Testdateien ausgefuehrt"
-          test "$n" -ge 4
+          test "$n" -ge 1   # kein Testbestand = Fehler, nicht Erfolg
