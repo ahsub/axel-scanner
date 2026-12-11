@@ -41,6 +41,8 @@
            kein Server-Briefing) zeigen Home-Panel und Tearsheet den Hinweis "Kein
            verifizierter Marktstand fuer den Referenztag … – Server-Briefing nicht
            verfuegbar." (_briefingCacheNotice), sofern kein eigenes Briefing erzeugt wurde.
+           Tearsheet/Kurzansicht: fehlgeschlagener eigener KI-Aufruf hat Vorrang vor dem
+           Hinweis (_briefingMissingText), wie im Home-Panel.
            Basis: v519.1 (2c4eee7). Test: tests/briefing-cache-112.test.js.
      v519.1: uiq-tracker #91 (09.12.2026), Veraltet-Banner (_checkDataFreshnessDateHeuristic):
            1. US_HOLIDAYS um die NYSE-Feiertage 2027 ergaenzt (Quelle nyse.com/markets/
@@ -21193,6 +21195,17 @@ function _briefingCacheNotice(snap, now) {
   return 'Kein verifizierter Marktstand für den Referenztag ' + briefingReferenceDayUTC(now) +
     ' – Server-Briefing nicht verfügbar.';
 }
+// v519.2 (#112, REVIEW-05): Ersatztext, wenn kein Briefing vorliegt. Vorrang wie im
+// Home-Panel: fehlgeschlagener eigener KI-Aufruf vor dem Hinweis "kein verifizierter
+// Marktstand"; sonst null (dann bisheriger Text der jeweiligen Anzeige).
+function _briefingMissingText(r) {
+  if (!r || r.kiBriefing) return null;
+  if (r.kiBriefingFailed) return 'Eigener KI-Aufruf fehlgeschlagen: ' + (r.kiError || 'unbekannter Fehler');
+  return r.kiBriefingNotice || null;
+}
+function _escHtml112(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 function checkDataFreshness(meta) {
   var banner = document.getElementById('data-staleness-banner');
   if (!banner || !meta || !meta.last_trading_day) return;
@@ -24385,10 +24398,12 @@ async function runMorningBriefing(forceRefresh) {
       ) : null;
       if (_snapResp.ok) {
         var _snapData = await _snapResp.json();
+        // v519.2 (#112, REVIEW-05): Hinweis fuer jeden Inhalt mit briefingMeta ohne gueltigen
+        // Stand — unabhaengig von ok/briefing/generated.
+        results.kiBriefingNotice = _briefingCacheNotice(_snapData, new Date());
         if (_snapData.ok && _snapData.briefing && _snapData.generated) {
           // v519.2 (#112): Gueltigkeit nach Referenz-Handelstag (briefingMeta), Altbestand
           // weiter nach UTC-Kalenderdatum — s. _briefingCacheUsable().
-          results.kiBriefingNotice = _briefingCacheNotice(_snapData, new Date());
           if (_briefingCacheUsable(_snapData, new Date())) {
             results.kiBriefing       = _snapData.briefing;
             results.kiBriefingFailed = false;
@@ -24840,7 +24855,7 @@ function _applyMorningResults(results) {
     fb.innerHTML = '<div style="background:var(--bg2);border-radius:12px;padding:1.5rem;max-width:500px;width:100%">'
       + '<div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:1rem">Morning Briefing Zusammenfassung</div>'
       + '<pre style="font-size:11px;color:var(--text);white-space:pre-wrap;line-height:1.6">'
-      + (results.kiBriefing || results.kiBriefingNotice || 'Keine Markt-Einschätzung verfügbar') + '</pre>'
+      + (results.kiBriefing || _escHtml112(_briefingMissingText(results) || 'Keine Markt-Einschätzung verfügbar')) + '</pre>'
       + '<button onclick="closeTearsheet()" style="margin-top:1rem;padding:6px 16px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;font-size:12px">Schließen</button>'
       + '</div>';
     document.body.appendChild(fb);
@@ -25320,8 +25335,8 @@ function showMorningTearsheet(results) {
         + '⏱ Die Ampelfarben in diesem Text spiegeln den Marktkontext von ' + results.time + ' Uhr wider (Briefing-Erstellungszeit) — sie bleiben bis zum nächsten Briefing-Abruf eingefroren. Die Live-Ampel im Übersichts-Tab zeigt den aktuellen Stand. Abweichungen zwischen KI-Text und Live-Ampel sind möglich wenn MCM-Context-Downgrades nach Briefing-Erstellung aktiv wurden.'
         + '</div>' : '')
       + '<div id="ts-ki-text" style="font-size:12px;color:var(--text);line-height:1.8;white-space:pre-wrap;min-height:120px">'
-        + (results.kiBriefing || (results.kiBriefingNotice
-            ? '<span style="color:var(--text3)">' + results.kiBriefingNotice + '</span>'
+        + (results.kiBriefing || (_briefingMissingText(results)
+            ? '<span style="color:var(--text3)">' + _escHtml112(_briefingMissingText(results)) + '</span>'
             : '<span style="color:var(--text3)">KI-Token nicht gesetzt — Markt-Einschätzung nicht verfügbar.</span>'))
       + '</div>'
       + '<div id="ts-simple-result" style="display:none;margin-top:.75rem;padding:.75rem;background:var(--bg3);border-radius:8px;border-left:2px solid var(--accent)">'

@@ -17,6 +17,8 @@
  *   C4 Altbestand ohne das Feld briefingMeta: bisherige Regel (generated = heutiger UTC-Tag).
  *   C5 Hinweis "Kein verifizierter Marktstand …" nur bei Inhalten mit briefingMeta ohne gueltigen
  *      Stand (Entscheidung Axel 11.12.2026).
+ *   C6 Ersatztext-Vorrang (REVIEW-05): Briefing > Fehlversuch > Hinweis; Hinweis auch bei
+ *      Inhalt mit briefingMeta, aber ok=false/ohne Briefing.
  * Aufruf: node tests/briefing-cache-112.test.js     Exit 1 bei jedem Fehler.
  * Gegenprobe: INDEX_PATH=<index.html v519.1> node tests/briefing-cache-112.test.js (muss scheitern)
  */
@@ -64,10 +66,10 @@ function grab(name, kind) {
   return src.slice(start, i + 1);
 }
 const code = [grab('US_HOLIDAYS', 'var'), grab('isTradingDayUTC'), grab('BRIEFING_SESSION_CUTOFF_UTC', 'var'),
-  grab('briefingReferenceDayUTC'), grab('_briefingCacheUsable'), grab('_briefingCacheNotice')].join('\n');
+  grab('briefingReferenceDayUTC'), grab('_briefingCacheUsable'), grab('_briefingCacheNotice'), grab('_briefingMissingText')].join('\n');
 const sb = {};
 vm.createContext(sb);
-vm.runInContext(code + '\nthis.R = briefingReferenceDayUTC; this.U = _briefingCacheUsable; this.N = _briefingCacheNotice;', sb);
+vm.runInContext(code + '\nthis.R = briefingReferenceDayUTC; this.U = _briefingCacheUsable; this.N = _briefingCacheNotice; this.M = _briefingMissingText;', sb);
 
 // Watchdog-Funktion laden
 const wsrc = fs.readFileSync(watchdogPath, 'utf8').replace(/export default/, 'const __def =');
@@ -140,6 +142,16 @@ check('C5 Hinweis bei Vortagsstand', sb.N(thu, at('2026-12-12T08:00:00Z')) ===
   'Kein verifizierter Marktstand für den Referenztag 2026-12-11 – Server-Briefing nicht verfügbar.');
 check('C5 kein Hinweis bei Altbestand ohne briefingMeta', sb.N(legacy, at('2026-12-13T08:00:00Z')) === null);
 check('C5 kein Hinweis ohne Snapshot', sb.N(null, at('2026-12-12T08:00:00Z')) === null);
+
+// C6 Vorrang der Ersatztexte (REVIEW-05): Briefing > Fehlversuch > Hinweis > null
+const note = 'Kein verifizierter Marktstand für den Referenztag 2026-12-11 – Server-Briefing nicht verfügbar.';
+check('C6 Briefing vorhanden -> null', sb.M({ kiBriefing: 'x', kiBriefingNotice: note }) === null);
+check('C6 Fehlversuch vor Hinweis', sb.M({ kiBriefingFailed: true, kiError: 'HTTP 500', kiBriefingNotice: note }) ===
+  'Eigener KI-Aufruf fehlgeschlagen: HTTP 500');
+check('C6 nur Hinweis', sb.M({ kiBriefingNotice: note }) === note);
+check('C6 nichts -> null', sb.M({}) === null);
+// Hinweis auch fuer Inhalt mit briefingMeta, aber ok=false/ohne Briefing
+check('C6 Hinweis bei ok=false mit briefingMeta', sb.N({ ok: false, briefingMeta: { role: 'rejected' } }, at('2026-12-12T08:00:00Z')) === note);
 
 console.log('RESULT ' + results.join(','));
 process.exit(fails ? 1 : 0);
