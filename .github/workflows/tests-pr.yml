@@ -50,15 +50,24 @@ jobs:
           WATCHDOG_PATH: ${{ github.workspace }}/ko-aggregator/workers/ko-watchdog/ko-watchdog.js
         run: |
           set -e
-          n=0
+          # Pflichtbestand (REVIEW-02): diese Dateien muessen vorhanden sein und laufen.
+          # Neue Testdateien hier ergaenzen; bewusst nicht automatisch: strategy-output-81.
+          REQUIRED="banner-91 best-opportunity public-auth-519"
+          EXCLUDED="strategy-output-81"
+          for r in $REQUIRED; do
+            test -f "tests/$r.test.js" || { echo "FEHLER: Pflicht-Testdatei fehlt: tests/$r.test.js"; exit 1; }
+          done
+          total=0; n=0; ex=0
           for f in tests/*.test.js; do
-            case "$f" in
-              tests/strategy-output-81.test.js)
-                echo "== NICHT AUSGEFUEHRT: $f (braucht Snapshot und API, s. Dateikopf)"; continue ;;
-            esac
+            total=$((total+1))
+            b=$(basename "$f" .test.js)
+            if [ "$b" = "$EXCLUDED" ]; then
+              echo "== BEWUSST NICHT AUSGEFUEHRT: $f (braucht Snapshot und API, s. Dateikopf)"; ex=$((ex+1)); continue
+            fi
             echo "== node $f"
             node "$f"
             n=$((n+1))
           done
-          echo "== Ergebnis: $n Testdateien ausgefuehrt und bestanden; bewusst nicht ausgefuehrt: strategy-output-81"
-          test "$n" -ge 1   # kein Testbestand = Fehler, nicht Erfolg
+          echo "== Ergebnis: bestanden $n, bewusst nicht ausgefuehrt $ex (von $total Testdateien)"
+          # jede vorhandene Datei ausser der Ausnahme muss gelaufen sein
+          test "$n" -eq $((total-ex)) || { echo "FEHLER: erwartet $((total-ex)) ausgefuehrte Dateien"; exit 1; }
