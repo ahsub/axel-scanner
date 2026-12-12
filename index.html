@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261209-v519.1">          
+<meta name="version" content="20261211-v519.2">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,22 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
+           v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
+           (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
+           ueberschrieben. Die bisherige Pruefung "generated = heutiger UTC-Tag" haette
+           den Freitagabend-Stand am Samstag und Montagmorgen verworfen. Neu:
+           _briefingCacheUsable() — mit briefingMeta gueltig, wenn role 'canonical' und
+           referenceDay = briefingReferenceDayUTC(jetzt) (Regel wie ko-watchdog.js:
+           21:30 UTC, isTradingDayUTC); ohne das Feld briefingMeta unveraendert die alte
+           Regel; ein vorhandenes, aber unvollstaendiges briefingMeta ist nie verwendbar.
+           Ohne verifizierten Stand fuer den Referenztag (Entscheidung Axel 11.12.2026: dann
+           kein Server-Briefing) zeigen Home-Panel und Tearsheet den Hinweis "Kein
+           verifizierter Marktstand fuer den Referenztag … – Server-Briefing nicht
+           verfuegbar." (_briefingCacheNotice), sofern kein eigenes Briefing erzeugt wurde.
+           Tearsheet/Kurzansicht: fehlgeschlagener eigener KI-Aufruf hat Vorrang vor dem
+           Hinweis (_briefingMissingText), wie im Home-Panel.
+           Basis: v519.1 (2c4eee7). Test: tests/briefing-cache-112.test.js.
      v519.1: uiq-tracker #91 (09.12.2026), Veraltet-Banner (_checkDataFreshnessDateHeuristic):
            1. US_HOLIDAYS um die NYSE-Feiertage 2027 ergaenzt (Quelle nyse.com/markets/
               hours-calendars, abgerufen 09.12.2026); ohne sie meldete das Banner an
@@ -7366,6 +7382,13 @@ function renderHomeLanding() {
       txtEl.style.color = 'var(--text2)';
     }
     if (timeEl) timeEl.textContent = '⚠ Letzter Versuch fehlgeschlagen (' + (cached.time||'—') + ' Uhr) — Neu versuchen';
+  } else if (cached && cached.kiBriefingNotice) {
+    // v519.2 (#112): kein verifizierter Marktstand fuer den Referenztag
+    if (txtEl) {
+      txtEl.textContent = cached.kiBriefingNotice;
+      txtEl.style.color = 'var(--text3)';
+    }
+    if (timeEl) timeEl.textContent = 'ℹ ' + cached.kiBriefingNotice;
   } else {
     if (txtEl) {
       txtEl.textContent = 'Noch kein Briefing heute. Autostart läuft beim nächsten Programm-Start.';
@@ -21134,6 +21157,55 @@ function isTradingDayUTC(date) {
   if (day === 0 || day === 6) return false;
   return US_HOLIDAYS.indexOf(date.toISOString().slice(0, 10)) === -1;
 }
+// v519.2 (uiq-tracker #112): Referenz-Handelstag wie referenceTradingDay() in
+// ko-aggregator workers/ko-watchdog/ko-watchdog.js und _reference_trading_day() im
+// Aggregator (v5.50.0): vor 21:30 UTC gilt der Vortag als Kandidat, dann rueckwaerts
+// (max. 14 Schritte) bis zum Handelstag nach isTradingDayUTC().
+var BRIEFING_SESSION_CUTOFF_UTC = '21:30';
+function briefingReferenceDayUTC(now) {
+  var d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  if (now.toISOString().slice(11, 16) < BRIEFING_SESSION_CUTOFF_UTC) d.setUTCDate(d.getUTCDate() - 1);
+  for (var i = 0; i < 14 && !isTradingDayUTC(d); i++) d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+// v519.2 (#112): Darf das serverseitige Briefing (KV daily_market_snapshot) verwendet werden?
+// Ab Aggregator v5.50.0 traegt es briefingMeta: der Lese-Schluessel zeigt den kanonischen
+// Stand eines Handelstags und wird von spaeteren Laeufen nicht mehr ueberschrieben.
+// Gueltig, wenn role 'canonical' und referenceDay = aktueller Referenz-Handelstag.
+// Ohne das Feld briefingMeta (Aggregator bis v5.49.0): bisherige Regel, generated am heutigen
+// UTC-Tag. Ein vorhandenes, aber unvollstaendiges briefingMeta ist nie verwendbar.
+// Grenze: Client-Feiertagsliste bis US_HOLIDAYS_VALID_THROUGH (2027); vorher ergaenzen.
+function _briefingCacheUsable(snap, now) {
+  if (!snap || !snap.ok || !snap.briefing || !snap.generated) return false;
+  // REVIEW-03: Sobald das Feld briefingMeta existiert (auch leer/unvollstaendig), gilt
+  // ausschliesslich die neue Regel; nur ohne das Feld (Aggregator bis v5.49.0) die alte.
+  if (Object.prototype.hasOwnProperty.call(snap, 'briefingMeta')) {
+    var bm = snap.briefingMeta;
+    return !!(bm && typeof bm === 'object' && bm.role === 'canonical' &&
+              typeof bm.referenceDay === 'string' && bm.referenceDay === briefingReferenceDayUTC(now));
+  }
+  return String(snap.generated).slice(0, 10) === now.toISOString().slice(0, 10);
+}
+// v519.2 (#112, Entscheidung Axel 11.12.2026): Gibt es fuer den Referenztag keinen
+// verifizierten (kanonischen) Stand, wird das kenntlich gemacht statt still zu fehlen.
+// Nur fuer Inhalte mit dem Feld briefingMeta (Aggregator ab v5.50.0); sonst null.
+function _briefingCacheNotice(snap, now) {
+  if (!snap || !Object.prototype.hasOwnProperty.call(snap, 'briefingMeta')) return null;
+  if (_briefingCacheUsable(snap, now)) return null;
+  return 'Kein verifizierter Marktstand für den Referenztag ' + briefingReferenceDayUTC(now) +
+    ' – Server-Briefing nicht verfügbar.';
+}
+// v519.2 (#112, REVIEW-05): Ersatztext, wenn kein Briefing vorliegt. Vorrang wie im
+// Home-Panel: fehlgeschlagener eigener KI-Aufruf vor dem Hinweis "kein verifizierter
+// Marktstand"; sonst null (dann bisheriger Text der jeweiligen Anzeige).
+function _briefingMissingText(r) {
+  if (!r || r.kiBriefing) return null;
+  if (r.kiBriefingFailed) return 'Eigener KI-Aufruf fehlgeschlagen: ' + (r.kiError || 'unbekannter Fehler');
+  return r.kiBriefingNotice || null;
+}
+function _escHtml112(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 function checkDataFreshness(meta) {
   var banner = document.getElementById('data-staleness-banner');
   if (!banner || !meta || !meta.last_trading_day) return;
@@ -24326,11 +24398,13 @@ async function runMorningBriefing(forceRefresh) {
       ) : null;
       if (_snapResp.ok) {
         var _snapData = await _snapResp.json();
+        // v519.2 (#112, REVIEW-05): Hinweis fuer jeden Inhalt mit briefingMeta ohne gueltigen
+        // Stand — unabhaengig von ok/briefing/generated.
+        results.kiBriefingNotice = _briefingCacheNotice(_snapData, new Date());
         if (_snapData.ok && _snapData.briefing && _snapData.generated) {
-          // Nur verwenden wenn Snapshot von heute (UTC)
-          var _snapDate = (_snapData.generated || '').slice(0, 10);
-          var _todayUtc = new Date().toISOString().slice(0, 10);
-          if (_snapDate === _todayUtc) {
+          // v519.2 (#112): Gueltigkeit nach Referenz-Handelstag (briefingMeta), Altbestand
+          // weiter nach UTC-Kalenderdatum — s. _briefingCacheUsable().
+          if (_briefingCacheUsable(_snapData, new Date())) {
             results.kiBriefing       = _snapData.briefing;
             results.kiBriefingFailed = false;
             _snapshotUsed = true;
@@ -24781,7 +24855,7 @@ function _applyMorningResults(results) {
     fb.innerHTML = '<div style="background:var(--bg2);border-radius:12px;padding:1.5rem;max-width:500px;width:100%">'
       + '<div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:1rem">Morning Briefing Zusammenfassung</div>'
       + '<pre style="font-size:11px;color:var(--text);white-space:pre-wrap;line-height:1.6">'
-      + (results.kiBriefing || 'Keine Markt-Einschätzung verfügbar') + '</pre>'
+      + (results.kiBriefing || _escHtml112(_briefingMissingText(results) || 'Keine Markt-Einschätzung verfügbar')) + '</pre>'
       + '<button onclick="closeTearsheet()" style="margin-top:1rem;padding:6px 16px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;font-size:12px">Schließen</button>'
       + '</div>';
     document.body.appendChild(fb);
@@ -25261,7 +25335,9 @@ function showMorningTearsheet(results) {
         + '⏱ Die Ampelfarben in diesem Text spiegeln den Marktkontext von ' + results.time + ' Uhr wider (Briefing-Erstellungszeit) — sie bleiben bis zum nächsten Briefing-Abruf eingefroren. Die Live-Ampel im Übersichts-Tab zeigt den aktuellen Stand. Abweichungen zwischen KI-Text und Live-Ampel sind möglich wenn MCM-Context-Downgrades nach Briefing-Erstellung aktiv wurden.'
         + '</div>' : '')
       + '<div id="ts-ki-text" style="font-size:12px;color:var(--text);line-height:1.8;white-space:pre-wrap;min-height:120px">'
-        + (results.kiBriefing || '<span style="color:var(--text3)">KI-Token nicht gesetzt — Markt-Einschätzung nicht verfügbar.</span>')
+        + (results.kiBriefing || (_briefingMissingText(results)
+            ? '<span style="color:var(--text3)">' + _escHtml112(_briefingMissingText(results)) + '</span>'
+            : '<span style="color:var(--text3)">KI-Token nicht gesetzt — Markt-Einschätzung nicht verfügbar.</span>'))
       + '</div>'
       + '<div id="ts-simple-result" style="display:none;margin-top:.75rem;padding:.75rem;background:var(--bg3);border-radius:8px;border-left:2px solid var(--accent)">'
         + '<div style="font-size:9px;color:var(--text3);letter-spacing:1px;margin-bottom:.4rem">KURZ UND BÜNDIG · KI-UMFORMULIERUNG</div>'
