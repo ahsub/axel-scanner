@@ -1,0 +1,74 @@
+name: Tests (Pull Request)
+
+# Arbeitsmanifest Punkt CI (Entscheidung Axel 11.12.2026): Jeder Pull Request nach
+# main fuehrt die Offline-Tests auf dem PR-Stand aus. Keine Secrets, nur Lesezugriff;
+# Bereitstellung (manueller Upload) bleibt unberuehrt.
+# Nicht automatisch: tests/strategy-output-81.test.js (braucht --snapshot/--old/--new
+# und einen echten API-Aufruf) — wird als "nicht ausgefuehrt" ausgegeben.
+# briefing-cache-112.test.js vergleicht mit dem Watchdog aus ahsub/ko-aggregator (main).
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Actions auf Commit-SHA festgelegt (Lieferkette, REVIEW-01): checkout v4, setup-node v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      # Bewegliche Referenz (bewusst): aktueller Watchdog auf ko-aggregator main;
+      # der verwendete Commit wird im naechsten Schritt protokolliert.
+      - name: ko-aggregator (Watchdog-Referenz fuer briefing-cache-112)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          repository: ahsub/ko-aggregator
+          ref: main
+          path: ko-aggregator
+          persist-credentials: false
+
+      - name: Referenz-Commit protokollieren
+        run: echo "ko-aggregator main = $(git -C ko-aggregator rev-parse HEAD)"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: '22'
+
+      - name: Offline-Tests
+        env:
+          WATCHDOG_PATH: ${{ github.workspace }}/ko-aggregator/workers/ko-watchdog/ko-watchdog.js
+        run: |
+          set -e
+          # Pflichtbestand (REVIEW-02): diese Dateien muessen vorhanden sein und laufen.
+          # Neue Testdateien hier ergaenzen; bewusst nicht automatisch: strategy-output-81.
+          REQUIRED="banner-91 best-opportunity public-auth-519"
+          EXCLUDED="strategy-output-81"
+          # auch die Ausnahme muss vorhanden sein: sie laeuft lokal mit Snapshot (REVIEW-03)
+          for r in $REQUIRED $EXCLUDED; do
+            test -f "tests/$r.test.js" || { echo "FEHLER: Pflicht-Testdatei fehlt: tests/$r.test.js"; exit 1; }
+          done
+          total=0; n=0; ex=0
+          for f in tests/*.test.js; do
+            total=$((total+1))
+            b=$(basename "$f" .test.js)
+            if [ "$b" = "$EXCLUDED" ]; then
+              echo "== BEWUSST NICHT AUSGEFUEHRT: $f (braucht Snapshot und API, s. Dateikopf)"; ex=$((ex+1)); continue
+            fi
+            echo "== node $f"
+            node "$f"
+            n=$((n+1))
+          done
+          echo "== Ergebnis: bestanden $n, bewusst nicht ausgefuehrt $ex (von $total Testdateien)"
+          # jede vorhandene Datei ausser der Ausnahme muss gelaufen sein
+          test "$n" -eq $((total-ex)) || { echo "FEHLER: erwartet $((total-ex)) ausgefuehrte Dateien"; exit 1; }
