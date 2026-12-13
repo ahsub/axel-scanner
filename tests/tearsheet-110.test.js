@@ -508,7 +508,7 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
 // ── E20 (REVIEW-08): einmalige Uebernahme alter UTC-Eintraege ──
 {
   const sb10 = {}; vm.createContext(sb10);
-  vm.runInContext(['_morningCacheKey', '_morningCacheMigrateLegacy'].map(n => grabOpt(n)).join('\n'), sb10);
+  vm.runInContext([grabOpt('MB_CACHE_MIGRATED_KEY', 'var')].concat(['_morningCacheKey', '_morningCacheMigrateLegacy'].map(n => grabOpt(n))).join('\n'), sb10);
   const mk = (store) => ({ getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } });
   const M = sb10._morningCacheMigrateLegacy || (() => 'fehlt');
   const berlin = process.env.TZ === 'Europe/Berlin';
@@ -527,6 +527,18 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   ok(JSON.parse(a3['morning_briefing_2026-12-14']).kiBriefing === 'vorhanden', 'E20 vorhandener neuer Eintrag wird nie ueberschrieben');
   const a4 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'x' }) };
   ok(M(mk(a4), now) === false, 'E20 ohne _savedAt keine Uebernahme');
+  // REVIEW-09: wirklich einmalig. Nach Uebernahme und spaeterem Loeschen des neuen Eintrags
+  // (runMorningBriefing vor Neuberechnung) darf ein weiteres Laden ihn nicht wiederherstellen.
+  const a5 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
+  const st5 = mk(a5);
+  const first = M(st5, now);
+  delete a5['morning_briefing_2026-12-14'];
+  const second = M(st5, now);
+  ok(second === false && !('morning_briefing_2026-12-14' in a5) && typeof a5['ko_mb_cache_migrated_v520'] === 'string' &&
+     first === berlin, 'E20 Uebernahme nur beim ersten Laden (Merker), kein Wiederherstellen nach Loeschen');
+  // Merker wird auch gesetzt, wenn nichts zu uebernehmen war
+  const a6 = {}; M(mk(a6), now);
+  ok(typeof a6['ko_mb_cache_migrated_v520'] === 'string', 'E20 Merker auch ohne Uebernahme gesetzt');
 }
 
 console.log('RESULT ' + results.join(','));

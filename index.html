@@ -53,7 +53,8 @@
            Sektor-Schluessel als Teilfehler; Dark-Pool-Box nur bei DIX-Proxy 0-100; ko-home.js-Pin
            749e790 -> ff0c243 (v1.0.2, gleicher Schluessel). Nach REVIEW-08: einmalige Uebernahme
            eines am heutigen lokalen Tag unter dem UTC-Schluessel gespeicherten Eintrags beim Laden
-           (_morningCacheMigrateLegacy). Tests E3/E5/E14-E20.
+           (_morningCacheMigrateLegacy), nach REVIEW-09 nur beim ersten Laden (Merker
+           ko_mb_cache_migrated_v520). Tests E3/E5/E14-E20.
      v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
            v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
            (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
@@ -7268,8 +7269,14 @@ function _morningCacheKey(now) {
 // uebernommen, wenn er am heutigen lokalen Tag gespeichert wurde (_savedAt). Ein Eintrag vom
 // lokalen Vortag (gleicher UTC-Tag zwischen 0 und 1 Uhr MEZ) wird nicht als "heute" uebernommen.
 // Der alte Eintrag bleibt unveraendert stehen. Rueckgabe: true, wenn uebernommen wurde.
+// Einmalig (REVIEW-09): Nach dem ersten Versuch wird MB_CACHE_MIGRATED_KEY gesetzt, gleich mit
+// welchem Ergebnis. Danach laeuft die Uebernahme nie wieder; ein spaeter geloeschter neuer Eintrag
+// (z. B. durch runMorningBriefing vor einer Neuberechnung) wird nicht aus dem alten wiederhergestellt.
+var MB_CACHE_MIGRATED_KEY = 'ko_mb_cache_migrated_v520';
 function _morningCacheMigrateLegacy(storage, now) {
   try {
+    if (storage.getItem(MB_CACHE_MIGRATED_KEY)) return false;
+    storage.setItem(MB_CACHE_MIGRATED_KEY, (now || new Date()).toISOString());
     var d = now || new Date();
     var key = _morningCacheKey(d);
     var legacy = 'morning_briefing_' + d.toISOString().slice(0, 10);
