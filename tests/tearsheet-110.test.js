@@ -35,7 +35,7 @@
  *   E17 Startseiten-Vorschau maskiert den KI-Text vor dem Basis-Markdown.
  *   E16b Wartepfad von openCachedBriefing ohne MCM-Kontext (Timer-Attrappen).
  *   E18 Ein Cache-Schluessel nach lokalem Kalendertag fuer alle Stellen; ko-home.js-Pin v1.0.2.
- *   E20 Einmalige Uebernahme eines am heutigen lokalen Tag unter dem UTC-Schluessel gespeicherten Eintrags.
+ *   E20 Keine automatische Uebernahme alter UTC-Eintraege (Entscheidung nach REVIEW-11), Einschraenkung dokumentiert.
  *   E19 Dark-Pool-Box: nur DIX-Proxy 0..100 mit bekannter FINRA-Quelle, mit Stand.
  *   E13 VERHALTENS-GEGENPROBE: showMorningTearsheet() und saveTearsheetJSON() mit Attrappen fuer
  *      DOM, KoMarketState (abweichende Client-Ampel), _kvMasterData und Blob. Prueft die bekannten
@@ -505,59 +505,14 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   ok(run(Object.assign({}, base, { dixEtfBasketSource: 'heuristik' })).startsWith('none'), 'E19 unbekannte Quelle -> ausgeblendet');
 }
 
-// ── E20 (REVIEW-08): einmalige Uebernahme alter UTC-Eintraege ──
+// ── E20 (Entscheidung nach REVIEW-11): keine automatische Uebernahme alter UTC-Eintraege ──
 {
-  const sb10 = {}; vm.createContext(sb10);
-  vm.runInContext([grabOpt('MB_CACHE_MIGRATED_KEY', 'var')].concat(['_morningCacheKey', '_morningCacheMigrateLegacy'].map(n => grabOpt(n))).join('\n'), sb10);
-  const mk = (store) => ({ getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } });
-  const M = sb10._morningCacheMigrateLegacy || (() => 'fehlt');
-  const berlin = process.env.TZ === 'Europe/Berlin';
-  // 00:40 MEZ am 14.12. = 23:40Z am 13.12.; alter Eintrag unter UTC-Schluessel 2026-12-13
-  const now = new Date('2026-12-13T23:40:00Z');
-  const a1 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
-  const r1 = M(mk(a1), now);
-  // In MEZ: um 00:10 lokal (14.12.) gespeichert -> uebernommen. In UTC: Schluessel gleich -> nichts zu tun.
-  ok(berlin ? (r1 === true && JSON.parse(a1['morning_briefing_2026-12-14']).kiBriefing === 'neu' && 'morning_briefing_2026-12-13' in a1)
-            : (r1 === false && !('morning_briefing_2026-12-14' in a1)), 'E20 Eintrag vom heutigen lokalen Tag wird uebernommen, alter bleibt');
-  const a2 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'gestern', _savedAt: '2026-12-13T15:00:00Z' }) };
-  ok(M(mk(a2), now) === false && !('morning_briefing_2026-12-14' in a2), 'E20 Eintrag vom lokalen Vortag wird nicht als heute uebernommen');
-  const a3 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'x', _savedAt: '2026-12-13T23:10:00Z' }),
-               'morning_briefing_2026-12-14': JSON.stringify({ kiBriefing: 'vorhanden' }) };
-  M(mk(a3), now);
-  ok(JSON.parse(a3['morning_briefing_2026-12-14']).kiBriefing === 'vorhanden', 'E20 vorhandener neuer Eintrag wird nie ueberschrieben');
-  const a4 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'x' }) };
-  ok(M(mk(a4), now) === false, 'E20 ohne _savedAt keine Uebernahme');
-  // REVIEW-09: wirklich einmalig. Nach Uebernahme und spaeterem Loeschen des neuen Eintrags
-  // (runMorningBriefing vor Neuberechnung) darf ein weiteres Laden ihn nicht wiederherstellen.
-  const a5 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
-  const st5 = mk(a5);
-  const first = M(st5, now);
-  delete a5['morning_briefing_2026-12-14'];
-  const second = M(st5, now);
-  ok(second === false && !('morning_briefing_2026-12-14' in a5) && typeof a5['ko_mb_cache_migrated_v520'] === 'string' &&
-     first === berlin, 'E20 Uebernahme nur beim ersten Laden (Merker), kein Wiederherstellen nach Loeschen');
-  // Merker wird auch gesetzt, wenn nichts zu uebernehmen war
-  const a6 = {}; M(mk(a6), now);
-  ok(typeof a6['ko_mb_cache_migrated_v520'] === 'string', 'E20 Merker auch ohne Uebernahme gesetzt');
-  // REVIEW-10: Schreibfehler beim Eintrag (Speicher voll) -> kein Merker, naechster Aufruf versucht erneut
-  if (berlin) {
-    const a7 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
-    let full = true;
-    const st7 = { getItem: k => (k in a7 ? a7[k] : null),
-      setItem: (k, v) => { if (full && k === 'morning_briefing_2026-12-14') throw new Error('QuotaExceededError'); a7[k] = v; } };
-    const r7a = M(st7, now);
-    const noMark = !('ko_mb_cache_migrated_v520' in a7);
-    full = false;
-    const r7b = M(st7, now);
-    ok(r7a === false && noMark && r7b === true && JSON.parse(a7['morning_briefing_2026-12-14']).kiBriefing === 'neu' &&
-       typeof a7['ko_mb_cache_migrated_v520'] === 'string', 'E20 Speicher voll: kein Merker, zweiter Aufruf uebernimmt');
-  } else ok(true, 'E20 Speicher voll: kein Merker, zweiter Aufruf uebernimmt');
-  // schreibgeschuetzter Speicher: keine Ausnahme nach aussen, keine Uebernahme
-  const a8 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
-  const ro = { getItem: k => (k in a8 ? a8[k] : null), setItem: () => { throw new Error('SecurityError'); } };
-  let thrown = false, r8;
-  try { r8 = M(ro, now); } catch (e) { thrown = true; }
-  ok(!thrown && r8 === false && Object.keys(a8).length === 1, 'E20 schreibgeschuetzter Speicher: false, nichts geschrieben');
+  // Dokumentiertes Verhalten: Es gibt keine Uebernahme-Logik und keinen Merker; der alte Eintrag
+  // bleibt unangetastet, der neue Schluessel ist der lokale Kalendertag (E18).
+  ok(src.indexOf('function _morningCacheMigrateLegacy') < 0 && src.indexOf('ko_mb_cache_migrated_v520') < 0,
+     'E20 keine Uebernahme-Logik und kein Merker im Code');
+  ok(/Kein automatischer Uebergang alter UTC-Eintraege/.test(src) && /0-2 Uhr MESZ/.test(src),
+     'E20 Einschraenkung (MEZ 0-1 Uhr, MESZ 0-2 Uhr) im Code dokumentiert');
 }
 
 console.log('RESULT ' + results.join(','));
