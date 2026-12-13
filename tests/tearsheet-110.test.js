@@ -33,6 +33,9 @@
  *   E15 Sektor-RS-Zeile des eigenen Prompts: fehlender Wert "n/v", nie 0.
  *   E16 Gespeicherter KI-Fehl-/Hinweiszustand laesst sich ueber openCachedBriefing wieder oeffnen.
  *   E17 Startseiten-Vorschau maskiert den KI-Text vor dem Basis-Markdown.
+ *   E16b Wartepfad von openCachedBriefing ohne MCM-Kontext (Timer-Attrappen).
+ *   E18 Ein Cache-Schluessel nach lokalem Kalendertag fuer alle Stellen; ko-home.js-Pin v1.0.2.
+ *   E19 Dark-Pool-Box: nur DIX-Proxy 0..100 mit bekannter FINRA-Quelle, mit Stand.
  *   E13 VERHALTENS-GEGENPROBE: showMorningTearsheet() und saveTearsheetJSON() mit Attrappen fuer
  *      DOM, KoMarketState (abweichende Client-Ampel), _kvMasterData und Blob. Prueft die bekannten
  *      Fehler: Ampeln weichen von strategyGates ab (B3/B14), Kopf zeigt Renderzeit statt Handelstag
@@ -277,6 +280,16 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   ok(proj(un).partialNotice === true, 'E3 einzelnes Pflichtfeld fehlt -> Nebenhinweis');
   const op = snap(); op.tearsheet.dixGex.dixSource = null; op.tearsheet.sectorRS.SEC_B.rs60 = null;
   ok(proj(op).partialNotice === false, 'E3 optionale Felder (dixSource, Sektor-Werte) null -> kein Nebenhinweis');
+  // REVIEW-07: sectorRS {} und fehlende Sektor-Schluessel sind Teilfehler; explizites null nicht
+  const se = snap(); se.tearsheet.sectorRS = {};
+  ok(proj(se).partialNotice === true && proj(se).gates !== null, 'E3 sectorRS {} -> Nebenhinweis');
+  const sk = snap(); delete sk.tearsheet.sectorRS.SEC_A.rs20;
+  const pk = proj(sk);
+  ok(pk.partialNotice === true && pk.blocks.sectorRS.find(r => r.sym === 'SEC_A').rs20 === null, 'E3 fehlender Sektor-Schluessel -> Nebenhinweis');
+  const so = snap(); so.tearsheet.sectorRS.SEC_A = {};
+  ok(proj(so).partialNotice === true, 'E3 leeres Sektorobjekt -> Nebenhinweis');
+  const sx = snap(); delete sx.tearsheet.dixGex.dixSource;
+  ok(proj(sx).partialNotice === false, 'E3 dixSource fehlt ganz -> kein Nebenhinweis (Konzept 04 §1)');
   const d = snap(); delete d.tearsheet;
   ok(proj(d).gates !== null && proj(d).partialNotice === true, 'E3 Block fehlt ganz (Server < v5.51.0): Ampeln bleiben, Nebenhinweis');
   ok(fval(proj(snap()), 'intermarket_score') === 'steigend', 'E3 String-Faktorwert bleibt erhalten');
@@ -422,12 +435,15 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
      f({ kiBriefing: 'Text' }) === true && f(null) === false && f({}) === false, 'E16 Fehl- und Hinweiszustand oeffnbar, leerer Cache nicht');
   // Verhalten: openCachedBriefing ruft showMorningTearsheet mit dem gespeicherten Fehlzustand auf
   const shown = [];
-  const store = { ['morning_briefing_' + new Date().toISOString().slice(0, 10)]: JSON.stringify({ kiBriefing: null, kiBriefingFailed: true, kiError: 'Timeout' }) };
+  const store = {};
+  const FAILED = JSON.stringify({ kiBriefing: null, kiBriefingFailed: true, kiError: 'Timeout' });
   const sb6 = { localStorage: { getItem: k => store[k] || null }, showMorningTearsheet: r => shown.push(r), showKoToast() {},
     setTimeout() {}, Date };
   sb6.window = sb6; sb6.window._lastMseResult = { strategies: {}, _context: {} }; sb6.addEventListener = () => {}; sb6.removeEventListener = () => {};
   vm.createContext(sb6);
-  vm.runInContext(['_cachedBriefingOpenable', 'openCachedBriefing'].map(n => grabOpt(n)).join('\n'), sb6);
+  vm.runInContext(['_morningCacheKey', '_cachedBriefingOpenable', 'openCachedBriefing'].map(n => grabOpt(n)).join('\n'), sb6);
+  // Schluessel wie im jeweiligen Stand (alte Staende: UTC-Datum)
+  store[sb6._morningCacheKey ? sb6._morningCacheKey() : 'morning_briefing_' + new Date().toISOString().slice(0, 10)] = FAILED;
   try { sb6.openCachedBriefing(); } catch (e) {}
   ok(shown.length === 1 && shown[0].kiBriefingFailed === true, 'E16 openCachedBriefing oeffnet gespeicherten KI-Fehlzustand');
 }
@@ -437,6 +453,53 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   const h = sb7._homeBriefingHtml ? sb7._homeBriefingHtml('## Lage\n**fest** <img src=x onerror="alert(1)">') : '<img';
   ok(h.indexOf('<img') < 0 && h.indexOf('&lt;img') >= 0 && /<strong>fest<\/strong>/.test(h) && /font-weight:700[^>]*>Lage</.test(h),
      'E17 Startseiten-Vorschau maskiert HTML, Markdown bleibt');
+}
+
+// ── E16b: Wartepfad (kein MCM-Kontext) oeffnet den Fehlzustand ueber den 3-s-Rueckfall ──
+{
+  const shown = [], timers = [];
+  const store = {};
+  const sb8 = { localStorage: { getItem: k => store[k] || null }, showMorningTearsheet: r => shown.push(r), showKoToast() {},
+    setTimeout: (fn, ms) => timers.push([ms, fn]), Date };
+  sb8.window = sb8; sb8.addEventListener = () => {}; sb8.removeEventListener = () => {};
+  vm.createContext(sb8);
+  vm.runInContext(['_morningCacheKey', '_cachedBriefingOpenable', 'openCachedBriefing'].map(n => grabOpt(n)).join('\n'), sb8);
+  store[sb8._morningCacheKey ? sb8._morningCacheKey() : 'morning_briefing_' + new Date().toISOString().slice(0, 10)] =
+    JSON.stringify({ kiBriefing: null, kiBriefingFailed: true });
+  try { sb8.openCachedBriefing(); } catch (e) {}
+  const t500 = timers.find(x => x[0] === 500), t3 = timers.find(x => x[0] === 3000);
+  if (t500) t500[1]();
+  const after500 = shown.length;
+  if (t3) t3[1]();
+  ok(after500 === 0 && shown.length === 1 && shown[0].kiBriefingFailed === true, 'E16b Wartepfad ohne MCM: 500 ms nicht, 3 s oeffnet Fehlzustand');
+}
+// ── E18 (REVIEW-07): ein Cache-Schluessel nach lokalem Kalendertag ──
+{
+  const sb9 = {}; vm.createContext(sb9); vm.runInContext(grabOpt('_morningCacheKey'), sb9);
+  const k = sb9._morningCacheKey ? sb9._morningCacheKey(new Date('2026-12-12T23:30:00Z')) : '';
+  const exp = process.env.TZ === 'Europe/Berlin' ? 'morning_briefing_2026-12-13' : 'morning_briefing_2026-12-12';
+  ok(k === exp, 'E18 Schluessel = lokaler Kalendertag (00:30 MEZ -> 13.12., in UTC 12.12.)');
+  const sites = (src.match(/'morning_briefing_' \+ today/g) || []).length;
+  const uses = (src.match(/_morningCacheKey\(\)/g) || []).length;
+  ok(sites === 0 && uses >= 5, 'E18 alle Lese-/Schreibstellen nutzen _morningCacheKey (' + uses + ' Aufrufe, ' + sites + ' alte Stellen)');
+  ok(/ko-modules@ff0c243\/ko-home\.js/.test(src), 'E18 ko-home.js gepinnt auf v1.0.2 (gleicher Schluessel)');
+}
+// ── E19 (REVIEW-07): Dark-Pool-Box nur bei DIX-Proxy 0..100 und bekannter Quelle ──
+{
+  const fnSrc = (src.match(/\/\/ ── DIX-Proxy \(FINRA-ETF-Korb\)[\s\S]*?\n  \}\n/) || [''])[0];
+  const run = (dg) => {
+    const el = { box: { style: {} }, val: { textContent: '' } };
+    const sbx = { window: { _alphaData: { market: { dixGex: dg } } },
+      document: { getElementById: id => id === 'dp-finra-dix-box' ? el.box : id === 'dp-finra-dix-val' ? el.val : null } };
+    sbx._alphaData = sbx.window._alphaData; vm.createContext(sbx);
+    try { vm.runInContext(fnSrc, sbx); } catch (e) { return 'ERR ' + e.message; }
+    return el.box.style.display + '|' + el.val.textContent;
+  };
+  const base = { dixEtfBasket: 54.81, dixEtfBasketSource: 'finra_regsho_csv', dixEtfBasketDate: '2026-12-11' };
+  ok(run(base) === 'block|54.81% · Stand 2026-12-11', 'E19 gueltiger Wert mit Stand');
+  ok(run(Object.assign({}, base, { dixEtfBasket: 101 })).startsWith('none') && run(Object.assign({}, base, { dixEtfBasket: -1 })).startsWith('none'),
+     'E19 ausserhalb 0..100 -> ausgeblendet');
+  ok(run(Object.assign({}, base, { dixEtfBasketSource: 'heuristik' })).startsWith('none'), 'E19 unbekannte Quelle -> ausgeblendet');
 }
 
 console.log('RESULT ' + results.join(','));

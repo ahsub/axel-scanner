@@ -48,7 +48,10 @@
            der Faktoren; Fehler-Fallback des Tearsheets maskiert den KI-Text (XSS); gespeicherter
            Fehl-/Hinweiszustand laesst sich wieder oeffnen (_cachedBriefingOpenable); Startseiten-
            Vorschau maskiert KI-Text und Fehlertext vor dem Markdown (_homeBriefingHtml) und liest den
-           Cache unter dem UTC-Datum wie beim Schreiben. Tests E3/E5/E14-E17.
+           Cache unter demselben Schluessel wie beim Schreiben. Nach REVIEW-07: ein Cache-Schluessel
+           fuer alle Stellen nach lokalem Kalendertag (_morningCacheKey); sectorRS {} und fehlende
+           Sektor-Schluessel als Teilfehler; Dark-Pool-Box nur bei DIX-Proxy 0-100; ko-home.js-Pin
+           749e790 -> ff0c243 (v1.0.2, gleicher Schluessel). Tests E3/E5/E14-E19.
      v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
            v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
            (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
@@ -7245,9 +7248,22 @@ function renderUserChangelog() {
  *   Wert aendert — sonst wirkt ein Klick wie "nichts passiert" (Axel-
  *   Feedback 15.07.2026: Reaktion nur nach Panel-Wechsel wahrgenommen).
  */
+// Cache-Schluessel des Morning Briefings (v520, REVIEW-07): lokaler Kalendertag des Geraets.
+// Alle fuenf Stellen (Schreiben in runMorningBriefing, Startseite, Wiederoeffnen, Status-Kacheln,
+// Strategie-Hinweis) verwenden diesen einen Schluessel. Vorher schrieb runMorningBriefing unter dem
+// UTC-Datum, die Startseite las unter dem Ortsdatum; mit UTC allein haette ein Lauf zwischen 0 und
+// 1 Uhr MEZ den Vortagsschluessel erhalten, waehrend die Startseite "Heute" anzeigt.
+// Der Schluessel ist nur der Ablageort fuer "heutiges Briefing"; der fachliche Referenztag des
+// Datenstands (briefingReferenceDayUTC) ist davon unabhaengig und steht im Tearsheet-Kopf.
+function _morningCacheKey(now) {
+  var d = now || new Date();
+  var m = d.getMonth() + 1, day = d.getDate();
+  return 'morning_briefing_' + d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+}
+
 function _refreshHomeStatusTiles(manual) {
   var today    = new Date().toISOString().slice(0, 10);
-  var cacheKey = 'morning_briefing_' + today;
+  var cacheKey = _morningCacheKey();
   var cached;
   try { cached = JSON.parse(localStorage.getItem(cacheKey)); } catch(e) { cached = null; }
   var ctx = cached && cached.marketContext;
@@ -7318,7 +7334,7 @@ function _homeBriefingHtml(text) {
 
 function openCachedBriefing() {
   var today    = new Date().toISOString().slice(0, 10);
-  var cacheKey = 'morning_briefing_' + today;
+  var cacheKey = _morningCacheKey();
   try {
     var cached = JSON.parse(localStorage.getItem(cacheKey));
     // v520 (REVIEW-06 Befund 3.6): auch ein gespeicherter Fehl- oder Hinweiszustand ist ein
@@ -7391,10 +7407,9 @@ function renderHomeLanding() {
   renderUserChangelog();
 
   // Letztes Morning Briefing aus localStorage laden
-  // v520: Schluessel nach UTC-Datum wie beim Schreiben (runMorningBriefing) und in
-  // openCachedBriefing; vorher Ortsdatum -> zwischen 0 und 1 Uhr MEZ anderer Schluessel.
+  // v520 (REVIEW-07): ein gemeinsamer Schluessel fuer Schreiben und Lesen, siehe _morningCacheKey().
   var today = new Date().toISOString().slice(0, 10);
-  var cacheKey = 'morning_briefing_' + today;
+  var cacheKey = _morningCacheKey();
   var cached = null;
   try { cached = JSON.parse(localStorage.getItem(cacheKey)); } catch(e) {}
 
@@ -24232,7 +24247,7 @@ async function runMorningBriefing(forceRefresh) {
   if (_morningRunning) return;
 
   var today    = new Date().toISOString().slice(0, 10);
-  var cacheKey = 'morning_briefing_' + today;
+  var cacheKey = _morningCacheKey();
   var cacheEl  = document.getElementById('morning-cache-info');
 
   // BUGFIX (15.07.2026, Phase 0.5 Arbeitspaket B): "Neuberechnung nur mit
@@ -25265,11 +25280,16 @@ function _tsBlock(snap) {
   if (!srs || typeof srs !== 'object' || Array.isArray(srs)) { out.blocks.sectorRS = null; out.partial = true; }
   else {
     var rows = [];
+    // REVIEW-07: leerer Block {} zaehlt wie "alle Unterfelder fehlen" (Konzept 04 §3)
+    if (Object.keys(srs).length === 0) out.partial = true;
     Object.keys(srs).forEach(function (sym) {
       var e = srs[sym];
-      if (!e || typeof e !== 'object') { out.partial = true; return; }
+      if (!e || typeof e !== 'object' || Array.isArray(e)) { out.partial = true; return; }
       var r = { sym: sym };
       Object.keys(TS_SECTOR_SCHEMA).forEach(function (f) {
+        // Sektorwerte duerfen null sein (Konzept 04 §3), der Schluessel selbst muss vorhanden sein
+        // (der Server schreibt fehlende Quellwerte als null, nicht als fehlenden Schluessel).
+        if (!Object.prototype.hasOwnProperty.call(e, f)) out.partial = true;
         var c = _tsClean(e[f], TS_SECTOR_SCHEMA[f]);
         if (c.bad) out.partial = true;
         r[f] = c.v;
@@ -25560,7 +25580,7 @@ function updateScannerHint() {
   if (!hintEl) return;
   try {
     var today = new Date().toISOString().slice(0,10);
-    var cached = JSON.parse(localStorage.getItem('morning_briefing_' + today) || 'null');
+    var cached = JSON.parse(localStorage.getItem(_morningCacheKey()) || 'null');
     if (cached && cached.regime) {
        // BUGFIX v376/v384: label/action/color von getStrategyGates (zuverlässig), strategies von _lastMseResult
        var _cBase2 = (typeof KoMarketState !== 'undefined' && cached.regime) ? KoMarketState.getStrategyGates(cached.regime) : null;
@@ -28113,7 +28133,9 @@ async function loadDarkPool(forceReload) {
   if (_finraBox) {
     var _fd = (window._alphaData && _alphaData.market && _alphaData.market.dixGex) ? _alphaData.market.dixGex : null;
     // Nur bei bekannter FINRA-Quelle und gueltigem Wert anzeigen, mit Stand (REVIEW-06 Befund 3)
+    // Wertebereich wie im Tearsheet (TS_BLOCK_SCHEMA.dixEtfBasket: 'pct'), REVIEW-07
     if (_fd && typeof _fd.dixEtfBasket === 'number' && isFinite(_fd.dixEtfBasket)
+        && _fd.dixEtfBasket >= 0 && _fd.dixEtfBasket <= 100
         && (_fd.dixEtfBasketSource === 'finra_regsho_csv' || _fd.dixEtfBasketSource === 'finra_regshodaily')) {
       _finraBox.style.display = 'block';
       var _fdValEl = document.getElementById('dp-finra-dix-val');
@@ -28404,7 +28426,7 @@ async function generateDpKI(data, scoreObj, signal) {
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@99277ac/ko-darkpool.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@f6e398e/ko-scanner.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@b2b2a17/ko-prompts.js"></script>
-<script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@749e790/ko-home.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@ff0c243/ko-home.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@1027955/ko-indicators-loader.js"></script>
 <!-- ko-trackrecord.js — Track-Record Phase C (31.07.2026, EIC-only, Spec §9.3) -->
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@e4f93297/ko-trackrecord.js"></script>
