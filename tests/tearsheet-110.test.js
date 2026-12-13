@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+/*
+ * Tests zu uiq-tracker #110, Schritt 3-C (v520): Morning-Tearsheet aus einem Datenstand.
+ * Konzept 04 (Abnahme Axel 12.12.2026) §3–§9.
+ *
+ * Laedt die Tearsheet-Funktionen (_ts*), briefingReferenceDayUTC() und _briefingCacheUsable()
+ * direkt aus index.html (Klammer-Abgleich nach Name) und fuehrt sie in einer vm-Sandbox aus.
+ * Kein Netz, kein DOM. Jeder Lauf in zwei Zeitzonen (UTC, Europe/Berlin); Ergebnisse gleich.
+ *   E1 Gueltiger Snapshot: Ampeln, Regime, Faktoren nur vom Server (abweichende Client-Werte
+ *      wirken nicht, B3/B14); Kopf mit Referenztag/Handelstag/Erzeugung (B1); keine Meldung.
+ *   E2 Vertrag K/G: jedes Pflichtfeld einzeln verletzt -> kein Datenstand, keine Ampeln,
+ *      Meldung "unvollständig".
+ *   E3 Block T: {} / _error / einzelnes ungueltiges Unterfeld -> nur betroffene Zeilen "—",
+ *      Ampeln und KI-Text bleiben, Nebenhinweis sichtbar; String-Faktoren bleiben erhalten.
+ *   E4 VVIX/SKEW zeigen das Server-Label (Rohwert + Z/Perzentil), nicht den Z-Wert allein (B8).
+ *   E5 DIX: dixSource *_fallback -> keine SqueezeMetrics-DIX-Zeile, GEX bleibt; FINRA-Proxy mit
+ *      Stand; fehlende Quelle -> "—". PCR mit Quelle und Signal. Treasury mit Server-Bezeichnung.
+ *   E6 Meldungsvorrang: eigener KI-Fehler > nicht abrufbar/uebersprungen > unvollstaendig >
+ *      nicht verifiziert; Nebenhinweis steht neben einer Hauptmeldung, nie an ihrer Stelle.
+ *   E7 Ohne Snapshot: keine Ampeln (auch wenn der KI-Text Ampel-Zeichen enthaelt), Live-Werte
+ *      gekennzeichnet, Herkunftszeile "Eigenes Briefing"; aelterer eigener Stand mit Datum.
+ *   E8 Projektion rekursiv eingefroren (auch Arrays/verschachtelte Objekte).
+ *   E9 JSON-Export nur aus der Projektion (keine KoMarketState-Werte), mit Metadaten; Render
+ *      maskiert HTML; null erscheint als "—", 0 als 0.
+ *   E10 Zeitachse: Fr nach Schluss, Sa, So, Mo vor/nach 21:30 UTC (Winter- und Sommerzeitwoche),
+ *      US-Feiertag, Jahreswechsel; Liste nach 2027: kein Fehler, Feiertag 2028 wird nicht erkannt
+ *      (dokumentiertes Verhalten, Pflege ueber #91).
+ *   E11 Unbekannter Strategieschluessel: Anzeige mit Rohname, Konsolenwarnung.
+ *   E12 Laufreihenfolge (Client-Sicht): aelterer Handelstag / late-Rolle nicht zulaessig.
+ *   E13 VERHALTENS-GEGENPROBE: showMorningTearsheet() und saveTearsheetJSON() mit Attrappen fuer
+ *      DOM, KoMarketState (abweichende Client-Ampel), _kvMasterData und Blob. Prueft die bekannten
+ *      Fehler: Ampeln weichen von strategyGates ab (B3/B14), Kopf zeigt Renderzeit statt Handelstag
+ *      (B1), JSON enthaelt KoMarketState-Werte, DIX-Quelle finra_regsho_csv ohne Stand. Laeuft in
+ *      beiden Staenden; am Stand v519.2 muss E13 scheitern (nicht nur am Fehlen neuer Funktionen).
+ * Aufruf: node tests/tearsheet-110.test.js     Exit 1 bei jedem Fehler.
+ * Gegenprobe: INDEX_PATH=<index.html v519.2> node tests/tearsheet-110.test.js (muss scheitern)
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { spawnSync } = require('child_process');
+
+const indexPath = process.env.INDEX_PATH || path.join(__dirname, '..', 'index.html');
+const TZS = ['UTC', 'Europe/Berlin'];
+
+if (!process.env.TS110_CHILD) {
+  const outs = {};
+  let failed = 0;
+  for (const tz of TZS) {
+    const r = spawnSync(process.execPath, [__filename], {
+      env: Object.assign({}, process.env, { TZ: tz, TS110_CHILD: '1', INDEX_PATH: indexPath }), encoding: 'utf8'
+    });
+    process.stdout.write(`--- TZ=${tz}\n` + r.stdout + (r.stderr || ''));
+    if (r.status !== 0) failed++;
+    outs[tz] = (r.stdout.match(/^RESULT (.*)$/m) || [])[1];
+  }
+  const same = TZS.every(tz => outs[tz] && outs[tz] === outs[TZS[0]]);
+  console.log(same ? 'OK    Ergebnisse in allen Zeitzonen gleich' : 'FAIL  Ergebnisse je Zeitzone verschieden');
+  if (!same) failed++;
+  console.log(failed ? `\n${failed} Fehler` : '\nalle bestanden');
+  process.exit(failed ? 1 : 0);
+}
+
+// ---------------------------------------------------------------------------
+const src = fs.readFileSync(indexPath, 'utf8');
+function grab(name, kind) {
+  const start = kind === 'var' ? src.indexOf('var ' + name + ' =') : src.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('nicht gefunden: ' + name);
+  if (kind === 'var') {
+    let i = src.indexOf('=', start) + 1, depth = 0;
+    for (; i < src.length; i++) {
+      const c = src[i];
+      if (c === '{' || c === '[' || c === '(') depth++;
+      else if (c === '}' || c === ']' || c === ')') depth--;
+      else if (c === ';' && depth === 0) break;
+    }
+    return src.slice(start, i + 1);
+  }
+  let i = src.indexOf('{', src.indexOf(')', start)), depth = 0;
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') { depth--; if (depth === 0) break; }
+  }
+  return src.slice(start, i + 1);
+}
+// E13 laeuft zuerst und unabhaengig vom Laden der neuen Funktionen (Gegenprobe gegen v519.2)
+function grabOpt(name, kind) { try { return grab(name, kind); } catch (e) { return ''; } }
+let fails = 0;
+const results = [];
+function ok(cond, msg) { results.push((cond ? 1 : 0) + msg); if (!cond) { fails++; console.log('FAIL  ' + msg); } else console.log('OK    ' + msg); }
+{
+  const html = [], blobs = [];
+  const sb2 = {
+    console: { warn() {}, log() {} },
+    document: { getElementById: () => null, body: { insertAdjacentHTML: (w, h) => html.push(h), style: {} },
+                createElement: () => ({ click() {} }) },
+    URL: { createObjectURL: () => 'blob:' },
+    Blob: function (parts) { blobs.push(parts.join('')); },
+    KoMarketState: { _lastRegime: 'BULL_QUIET', _lastMetrics: { vvix_raw: 1, term_structure: 'CONTANGO' },
+      STRATEGY_LABELS: { ko: 'KO-Zertifikat' }, STRATEGY_ORDER: ['ko'],
+      getStrategyGates: () => ({ label: 'Bull', action: 'Offensiv', color: 'green', description: '', strategies: { ko: { color: 'green', active: true } } }) },
+    _kvMasterData: { meta: { last_trading_day: '2026-12-11', generated: '2026-12-12T11:46:38Z' }, market: {} },
+    _sektorData: []
+  };
+  sb2.window = sb2;
+  sb2.window._alphaData = { market: { dixGex: { dixEtfBasket: 54.81, dixEtfBasketSource: 'finra_regsho_csv', dixEtfBasketDate: '2026-12-11' } } };
+  vm.createContext(sb2);
+  const names = ['US_HOLIDAYS', 'US_HOLIDAYS_VALID_THROUGH', 'BRIEFING_SESSION_CUTOFF_UTC', 'TS_REGIMES', 'TS_GATE_VALUES',
+    'TS_MAX_FUTURE_MS', 'TS_MAX_AGE_DAYS', 'TS_BLOCK_SCHEMA', 'TS_SECTOR_SCHEMA', 'TS_FACTOR_ROWS'].map(v => grabOpt(v, 'var'));
+  const fns = ['isTradingDayUTC', 'briefingReferenceDayUTC', '_briefingCacheUsable', '_briefingCacheNotice', '_briefingMissingText',
+    '_escHtml112', '_tsFinite', '_tsIsoDayOk', '_tsIsoTsMs', '_tsContractCore', '_tsClean', '_tsBlock', '_tsFactorRow',
+    '_tsDeepFreeze', '_tsBuildProjection', '_tsEsc', '_tsRenderHtml', '_tsInputFromResults', '_tsExportObject',
+    'showMorningTearsheet', 'saveTearsheetJSON'].map(f => grabOpt(f));
+  let loaded = true;
+  try { vm.runInContext(names.concat(fns).join('\n'), sb2); } catch (e) { loaded = false; console.log('   E13 Ladefehler: ' + e.message); }
+  const SNAP = { ok: true, briefing: 'Text', generated: '2026-12-12T11:46:38Z', last_trading_day: '2026-12-11',
+    briefingMeta: { referenceDay: '2026-12-11', role: 'canonical' }, regime: 'STRESS_UNSTABLE',
+    strategyGates: { action: 'Defensiv', strategies: { ko: 'red' }, downgrades: [] },
+    marketContext: { factors: { vix: { value: 23.25, signal: 'caution' } } },
+    tearsheet: { version: 1, dixGex: { dixEtfBasket: 54.81, dixEtfBasketSource: 'finra_regsho_csv', dixEtfBasketDate: '2026-12-11' } } };
+  let h = '', j = '';
+  if (loaded) {
+    try {
+      // Uhr der Sandbox auf So 13.12.2026 09:00 UTC (Referenztag Fr 11.12.)
+      vm.runInContext('(function(){var _D=Date;var T=_D.parse("2026-12-13T09:00:00Z");Date=function(a){return arguments.length?new _D(a):new _D(T);};Date.now=function(){return T;};Date.parse=_D.parse;Date.UTC=_D.UTC;Date.prototype=_D.prototype;})();', sb2);
+      sb2.showMorningTearsheet({ date: '2026-12-13', time: '10:00', kiBriefing: 'Text', kiBriefingOrigin: 'server',
+        serverSnapshot: SNAP, serverSnapshotStatus: 'ok' });
+      h = html.join('');
+      sb2.KoMarketState._lastRegime = 'POST_PANIC_REVERSION';
+      sb2.saveTearsheetJSON();
+      j = blobs.join('');
+    } catch (e) { console.log('   E13 Laufzeitfehler: ' + e.message); }
+  }
+  ok(/🔴 KO-Zertifikat/.test(h) && !/🟢 KO-Zertifikat/.test(h), 'E13 Gegenprobe B3/B14: Ampel laut strategyGates, nicht Client');
+  ok(/Handelstag 2026-12-11/.test(h) && /erzeugt 2026-12-12 11:46:38 UTC/.test(h), 'E13 Gegenprobe B1: Kopf mit Handelstag/Erzeugung');
+  ok(j.length > 0 && !/POST_PANIC_REVERSION|BULL_QUIET|vvix_raw/.test(j), 'E13 Gegenprobe: JSON ohne KoMarketState-Werte');
+  ok(/DIX-Proxy \(FINRA Off-Exchange-Short-Volume-Quote\)<\/td>[^<]*<td[^>]*>54\.81 % · Stand 2026-12-11/.test(h), 'E13 Gegenprobe: DIX-Quelle finra_regsho_csv mit Stand');
+}
+
+const VARS = ['US_HOLIDAYS', 'US_HOLIDAYS_VALID_THROUGH', 'BRIEFING_SESSION_CUTOFF_UTC', 'TS_REGIMES', 'TS_GATE_VALUES',
+  'TS_MAX_FUTURE_MS', 'TS_MAX_AGE_DAYS', 'TS_BLOCK_SCHEMA', 'TS_SECTOR_SCHEMA', 'TS_FACTOR_ROWS'];
+const FNS = ['isTradingDayUTC', 'briefingReferenceDayUTC', '_briefingCacheUsable', '_escHtml112', '_tsFinite',
+  '_tsIsoDayOk', '_tsIsoTsMs', '_tsContractCore', '_tsClean', '_tsBlock', '_tsFactorRow', '_tsDeepFreeze',
+  '_tsBuildProjection', '_tsEsc', '_tsRenderHtml', '_tsExportObject'];
+const warnings = [];
+const sb = { console: { warn: (...a) => warnings.push(a.join(' ')), log() {} } };
+vm.createContext(sb);
+try { vm.runInContext(VARS.map(v => grab(v, 'var')).concat(FNS.map(f => grab(f))).join('\n') +
+  '\nthis.P = _tsBuildProjection; this.H = _tsRenderHtml; this.X = _tsExportObject; this.R = briefingReferenceDayUTC;' +
+  ' this.K = _tsContractCore;', sb); } catch (e) {
+  ok(false, 'Laden der Tearsheet-Funktionen: ' + e.message);
+  console.log('RESULT ' + results.join(','));
+  process.exit(1);
+}
+
+const clone = o => JSON.parse(JSON.stringify(o));
+
+const R = '2026-12-11';
+const NOW = new Date('2026-12-13T09:00:00Z');   // Sonntag -> Referenztag Fr 11.12.
+const LABELS = { ko: 'KO-Zertifikat', csp_wheel: 'CSP/Wheel', dividend: 'Dividend Growth' };
+function snap() {
+  return {
+    ok: true, briefing: 'Marktlage: defensiv.', generated: '2026-12-12T11:46:38Z', last_trading_day: R,
+    briefingMeta: { referenceDay: R, role: 'canonical', canonicalKey: 'daily_market_snapshot:' + R },
+    regime: 'STRESS_UNSTABLE',
+    strategyGates: { action: 'Defensiv positionieren', strategies: { ko: 'red', csp_wheel: 'amber', dividend: 'green' },
+                     downgrades: [{ strategy: 'csp_wheel', from: 'green', to: 'amber', factor: 'vix' }] },
+    marketContext: { factors: {
+      vix: { value: 23.25, signal: 'caution' },
+      vvix: { value: 0.4, signal: 'ok', label: 'VVIX: 106.25 Indexpunkte (Z-Score 0.40)' },
+      skew: { value: 70, signal: 'ok', label: 'SKEW: 140.92 Indexpunkte (Perzentil 70)' },
+      fear_greed: { value: 30, signal: 'caution' }, treasury_stress: { value: 42, signal: 'caution' },
+      intermarket_score: { value: 'steigend', signal: null }, ndx_breadth: { value: 38, signal: 'risk' },
+      bull_indicator: { value: 0, signal: 'ok' } } },
+    tearsheet: { version: 1,
+      vixTerm: { vix: 23.25, vix3m: 24.22, ratio_3m_spot: 1.042, structure: 'CONTANGO', signal: 'ERHÖHT' },
+      pcr: { pcr: 1.11, source: 'vix_proxy', proxy: true, signal: 'ÜBERVERKAUFT', date: 'proxy' },
+      dixGex: { dix: 43.67, gex: 1.066, date: R, source: 'squeezemetrics', dixSource: null, proxy: false,
+                dixEtfBasket: 54.81, dixEtfBasketDate: R, dixEtfBasketSource: 'finra_regsho_csv', dixEtfBasketSize: 4 },
+      iosMarket: { iosMarketScore: 49, iosMarketRating: 'NO', iosMarketDecision: 'DEFENSIV', iosMarketMode: 'DEFENSIV',
+                   iosMarketTrend: 15, iosMarketBreadth: 20, iosMarketRisk: 4, iosMarketMom: 7, iosMarketRotation: 3 },
+      distributionDays: { dd_spy: 8, dd_qqq: 8, dd_max: 8, dd_score: 33, dd_alert: true, dd_severity: 'Danger', dd_lookback: 25 },
+      sectorRS: { SEC_A: { rs5: 0.18, rs20: -3.34, rs60: -9.63, trend: 'steigend' }, SEC_B: { rs5: -1, rs20: 2, rs60: null, trend: 'fallend' } } }
+  };
+}
+// Client-Werte, die bewusst abweichen (duerfen im Server-Fall nicht erscheinen)
+const LIVE = { vix: { value: 99, signal: 'risk' }, fear_greed: { value: 88, signal: 'ok' } };
+function proj(s, extra) {
+  return sb.P(Object.assign({ snap: s, snapStatus: s ? 'ok' : 'none', now: NOW, referenceDay: sb.R(NOW),
+    kiText: s ? s.briefing : null, kiOrigin: s ? 'server' : null, liveFactors: LIVE, labels: LABELS }, extra || {}));
+}
+const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
+
+// ── E1 ──
+{
+  ok(sb.R(NOW) === R, 'E1 Referenztag So 13.12. = Fr 11.12.');
+  const p = proj(snap());
+  ok(p.origin === 'server' && p.datenstand === true && p.headline === null, 'E1 Server-Stand, Datenstand, keine Meldung');
+  ok(JSON.stringify(p.gates.strategies.map(s => [s.key, s.color])) === JSON.stringify([['ko', 'red'], ['csp_wheel', 'amber'], ['dividend', 'green']]),
+     'E1 Ampeln exakt laut strategyGates');
+  ok(p.gates.note === 'Ampeln laut Server-Regelwerk (Track Record)' && p.gates.downgrades.length === 1, 'E1 Hinweis Server-Regelwerk, Downgrades');
+  ok(fval(p, 'vix') === '23.25' && fval(p, 'fear_greed') === '30', 'E1 abweichende Client-Werte wirken nicht (B3/B14)');
+  ok(p.regime === 'STRESS_UNSTABLE' && p.referenceDay === R && p.tradingDay === R && p.generated === '2026-12-12T11:46:38Z', 'E1 Zeitachse getrennt');
+  const h = sb.H(p);
+  ok(/Referenztag 2026-12-11 · Handelstag 2026-12-11 · erzeugt 2026-12-12 11:46:38 UTC/.test(h) && /angezeigt 2026-12-13 09:00 UTC/.test(h),
+     'E1 Kopf: Datenstand statt Renderzeit (B1), Renderzeit getrennt');
+  ok(h.indexOf('id="ts-gates"') > 0 && h.indexOf('id="ts-partial"') < 0 && h.indexOf('id="ts-headline"') < 0, 'E1 Render: Ampeln, kein Nebenhinweis');
+  ok(!/Dark Pool|QQQ Markov|Shiller|CAPE|DIX Z|GEX \(AAPL|Teildaten|Minimaldaten/.test(h), 'E1 entfallene Zeilen fehlen');
+}
+// ── E2 ──
+{
+  const cases = [
+    ['ok false', s => { s.ok = false; }], ['briefing leer', s => { s.briefing = ' '; }],
+    ['Datum unmoeglich', s => { s.last_trading_day = '2026-02-30'; s.briefingMeta.referenceDay = '2026-02-30'; }],
+    ['Handelstag != referenceDay', s => { s.last_trading_day = '2026-12-10'; }],
+    ['generated ohne Z', s => { s.generated = '2026-12-12T11:46:38'; }], ['generated nur Datum', s => { s.generated = '2026-12-12'; }],
+    ['generated ungueltig', s => { s.generated = '2026-12-12T25:61:00Z'; }],
+    ['generated Zukunft', s => { s.generated = '2026-12-13T09:11:00Z'; }],
+    ['generated vor Handelstag', s => { s.generated = '2026-12-10T23:00:00Z'; }],
+    ['generated > 4 Tage', s => { s.generated = '2026-12-16T00:00:00Z'; }],
+    ['regime leer', s => { s.regime = ''; }], ['regime -', s => { s.regime = '-'; }], ['regime unbekannt', s => { s.regime = 'FOO'; }],
+    ['strategyGates fehlt', s => { delete s.strategyGates; }], ['action fehlt', s => { delete s.strategyGates.action; }],
+    ['downgrades kein Array', s => { s.strategyGates.downgrades = {}; }], ['strategies leer', s => { s.strategyGates.strategies = {}; }],
+    ['Ampelwert unbekannt', s => { s.strategyGates.strategies.ko = 'blue'; }],
+    ['factors fehlt', s => { delete s.marketContext; }], ['factors leer', s => { s.marketContext.factors = {}; }]
+  ];
+  let allOk = true;
+  for (const [name, mut] of cases) {
+    const s = snap(); mut(s);
+    const k = sb.K(s, NOW);
+    const p = proj(s);
+    const good = !k.ok && p.gates === null && p.datenstand === false && p.blocks === null && p.ki === null &&
+      p.headline && (p.headline.kind === 'incomplete' || p.headline.kind === 'not_verified');
+    if (!good) { allOk = false; console.log('   Fall nicht korrekt: ' + name + ' -> ' + JSON.stringify(k) + ' ' + JSON.stringify(p.headline)); }
+  }
+  ok(allOk, 'E2 jedes K/G-Pflichtfeld einzeln verletzt -> kein Datenstand (' + cases.length + ' Faelle)');
+  const s = snap(); s.strategyGates.strategies = {};
+  ok(proj(s).headline.kind === 'incomplete', 'E2 zulaessiger, aber unvollstaendiger Stand -> Meldung "unvollständig"');
+  ok(sb.K(snap(), new Date('2026-12-12T11:40:00Z')).ok === true, 'E2 generated bis 10 Min. in der Zukunft toleriert');
+}
+// ── E3 ──
+{
+  const a = snap(); a.tearsheet = {};
+  const pa = proj(a);
+  ok(pa.gates !== null && pa.ki && pa.partialNotice === true && pa.blocks.vixTerm === null && pa.blocks.sectorRS === null, 'E3 tearsheet {} -> Zeilen fehlen, Ampeln/KI bleiben');
+  const b = snap(); b.tearsheet = { version: 1, _error: 'TypeError: x' };
+  ok(proj(b).gates !== null && proj(b).partialNotice === true && proj(b).blocks.pcr === null, 'E3 tearsheet._error -> wie fehlend');
+  const c = snap(); c.tearsheet.iosMarket.iosMarketScore = 'neunundvierzig'; c.tearsheet.pcr = 'kaputt';
+  const pc = proj(c);
+  ok(pc.blocks.iosMarket.iosMarketScore === null && pc.blocks.iosMarket.iosMarketTrend === 15 && pc.blocks.pcr === null &&
+     pc.blocks.vixTerm.ratio_3m_spot === 1.042 && pc.partialNotice === true, 'E3 nur betroffene Werte fehlen');
+  const d = snap(); delete d.tearsheet;
+  ok(proj(d).gates !== null && proj(d).partialNotice === true, 'E3 Block fehlt ganz (Server < v5.51.0): Ampeln bleiben, Nebenhinweis');
+  ok(fval(proj(snap()), 'intermarket_score') === 'steigend', 'E3 String-Faktorwert bleibt erhalten');
+  const h = sb.H(pc);
+  ok(h.indexOf('id="ts-partial"') > 0 && h.indexOf('id="ts-gates"') > 0, 'E3 Render: Nebenhinweis und Ampeln');
+}
+// ── E4 ──
+{
+  const p = proj(snap());
+  ok(fval(p, 'vvix') === 'VVIX: 106.25 Indexpunkte (Z-Score 0.40)' && fval(p, 'skew') === 'SKEW: 140.92 Indexpunkte (Perzentil 70)',
+     'E4 VVIX/SKEW mit Rohwert und Z/Perzentil (Server-Label)');
+  const s = snap(); delete s.marketContext.factors.vvix.label;
+  ok(fval(proj(s), 'vvix') === null, 'E4 ohne Label kein nackter Z-Wert unter "VVIX" (B8)');
+}
+// ── E5 ──
+{
+  let h = sb.H(proj(snap()));
+  ok(/DIX-Proxy \(FINRA Off-Exchange-Short-Volume-Quote\)<\/td>[^<]*<td[^>]*>54\.81 % · Stand 2026-12-11/.test(h), 'E5 FINRA-Proxy mit Stand');
+  ok(/DIX \(SqueezeMetrics\)<\/td>[^<]*<td[^>]*>43\.67 %/.test(h), 'E5 SqueezeMetrics-DIX ohne Fallback angezeigt');
+  ok(/PCR<\/td>[^<]*<td[^>]*>1\.11 \[VIX-Proxy\] \(ÜBERVERKAUFT\)/.test(h), 'E5 PCR mit Quelle und Signal');
+  ok(/Treasury Stress \(MCM, Server, ohne Auktionsdaten\)<\/td>[^<]*<td[^>]*>42\/100/.test(h), 'E5 Treasury mit Server-Bezeichnung');
+  const s = snap(); s.tearsheet.dixGex.dixSource = 'finra_regsho_csv_fallback';
+  h = sb.H(proj(s));
+  ok(/DIX \(SqueezeMetrics\)<\/td>[^<]*<td[^>]*>—/.test(h) && /GEX \(SqueezeMetrics\)<\/td>[^<]*<td[^>]*>1\.066 Mrd/.test(h),
+     'E5 dixSource *_fallback -> keine SqueezeMetrics-DIX-Zeile, GEX bleibt');
+  const t = snap(); t.tearsheet.dixGex.source = null; t.tearsheet.dixGex.dixEtfBasketSource = null;
+  h = sb.H(proj(t));
+  ok(/DIX \(SqueezeMetrics\)<\/td>[^<]*<td[^>]*>—/.test(h) && /DIX-Proxy[^<]*<\/td>[^<]*<td[^>]*>—/.test(h), 'E5 fehlende Quelle -> "—"');
+}
+// ── E6 ──
+{
+  const base = { snap: null, liveFactors: LIVE };
+  ok(proj(null, Object.assign({}, base, { snapStatus: 'unreadable', kiFailed: true, kiError: 'Limit' })).headline.kind === 'ki_error', 'E6 KI-Fehler vor Lesefehler');
+  ok(proj(null, Object.assign({}, base, { snapStatus: 'unreadable', snapReason: 'HTTP 503' })).headline.text === 'Server-Stand nicht abrufbar (HTTP 503)', 'E6 Lesefehler');
+  ok(proj(null, Object.assign({}, base, { snapStatus: 'skipped' })).headline.kind === 'skipped', 'E6 EIC uebersprungen');
+  const bad = snap(); bad.regime = '-';
+  ok(proj(bad, { kiFailed: true }).headline.kind === 'ki_error', 'E6 KI-Fehler vor "unvollständig"');
+  ok(proj(null, base).headline.kind === 'not_verified' && /Referenztag 2026-12-11/.test(proj(null, base).headline.text), 'E6 nicht verifiziert mit Referenztag');
+  const part = snap(); part.tearsheet = {};
+  const pp = proj(part, { kiFailed: true });
+  ok(pp.headline.kind === 'ki_error' && pp.partialNotice === true && sb.H(pp).indexOf('id="ts-partial"') > 0, 'E6 Nebenhinweis neben Hauptmeldung');
+}
+// ── E7 ──
+{
+  const p = proj(null, { kiText: '🟢 Momentum — heute bevorzugt', kiOrigin: 'client', savedAt: '2026-12-13T08:30:00Z' });
+  const h = sb.H(p);
+  ok(p.gates === null && h.indexOf('id="ts-gates"') < 0 && p.blocks === null, 'E7 ohne Snapshot keine Ampeln, auch bei Ampel-Zeichen im KI-Text');
+  ok(p.ki.origin === 'client' && p.ki.heading === 'Eigenes Briefing (Client, kein Server-Stand)', 'E7 Herkunftszeile Eigenes Briefing');
+  ok(/MESSWERTE · LIVE \(CLIENT\)/.test(h) && fval(p, 'vix') === '99' && !p.factors.some(f => f.id === 'treasury_stress'), 'E7 Live-Werte gekennzeichnet, kein Server-Treasury');
+  ok(h.indexOf('Datenstand') < 0, 'E7 kein Wort "Datenstand" ohne Server-Stand');
+  const o = proj(null, { kiText: 'alt', kiOrigin: 'client', savedAt: '2026-12-11T07:00:00Z' });
+  ok(/älterer eigener Stand vom 2026-12-11/.test(o.ki.heading), 'E7 aelterer eigener Stand mit Datum');
+  ok(proj(null, { kiText: 'x', kiOrigin: null }).ki === null, 'E7 Text ohne Herkunft wird nicht angezeigt');
+}
+// ── E8 ──
+{
+  const p = proj(snap());
+  try { p.gates.strategies[0].color = 'green'; } catch (e) { /* strict */ }
+  try { p.gates.strategies.push({ key: 'x' }); } catch (e) { /* frozen array */ }
+  try { p.blocks.sectorRS[0].rs5 = 99; } catch (e) { /* strict */ }
+  try { p.blocks.iosMarket.iosMarketScore = 99; } catch (e) { /* strict */ }
+  ok(p.gates.strategies[0].color === 'red' && p.gates.strategies.length === 3 && p.blocks.sectorRS[0].rs5 !== 99 &&
+     p.blocks.iosMarket.iosMarketScore === 49 && Object.isFrozen(p.blocks.sectorRS), 'E8 Projektion rekursiv eingefroren');
+}
+// ── E9 ──
+{
+  sb.KoMarketState = { _lastRegime: 'BULL_QUIET', _lastMetrics: { vix: 1 } };
+  const p = proj(snap());
+  sb.KoMarketState._lastRegime = 'POST_PANIC_REVERSION';
+  const x = sb.X(p, NOW);
+  const js = JSON.stringify(x);
+  ok(x.tearsheet === p && x.tearsheet.referenceDay === R && x.tearsheet.generated && x.tearsheet.origin === 'server', 'E9 Export = Projektion mit Metadaten');
+  ok(!/BULL_QUIET|POST_PANIC_REVERSION|_lastMetrics/.test(js), 'E9 keine KoMarketState-Werte im Export');
+  const s = snap(); s.briefing = '<script>alert(1)</script>'; s.marketContext.factors.vix.value = null;
+  const h = sb.H(proj(s));
+  ok(h.indexOf('<script>alert(1)') < 0 && h.indexOf('&lt;script&gt;') > 0, 'E9 Render maskiert HTML');
+  const q = snap(); q.strategyGates.strategies['x" onmouseover="alert(1)'] = 'green';
+  ok(sb.H(proj(q)).indexOf('" onmouseover="') < 0, 'E9 Attribute maskiert (Anfuehrungszeichen)');
+  ok(/>VIX<\/td>[^<]*<td[^>]*>—</.test(h) && /Bull Indikator<\/td>[^<]*<td[^>]*>0 \[ok\]</.test(h), 'E9 null als "—", 0 als 0');
+}
+// ── E10 ──
+{
+  const t = (iso, exp, name) => ok(sb.R(new Date(iso)) === exp, 'E10 ' + name + ' -> ' + exp);
+  t('2026-12-11T21:29:00Z', '2026-12-10', 'Fr vor 21:30 UTC');
+  t('2026-12-11T21:30:00Z', '2026-12-11', 'Fr ab 21:30 UTC');
+  t('2026-12-12T12:00:00Z', '2026-12-11', 'Sa');
+  t('2026-12-14T21:29:00Z', '2026-12-11', 'Mo vor 21:30 UTC (Winterzeit)');
+  t('2026-12-14T21:30:00Z', '2026-12-14', 'Mo ab 21:30 UTC (Winterzeit)');
+  t('2026-07-13T21:29:00Z', '2026-07-10', 'Mo vor 21:30 UTC (Sommerzeit)');
+  t('2026-07-13T21:31:00Z', '2026-07-13', 'Mo nach 21:30 UTC (Sommerzeit)');
+  t('2026-11-26T23:00:00Z', '2026-11-25', 'Thanksgiving (Feiertag)');
+  t('2027-01-01T23:00:00Z', '2026-12-31', 'Neujahr 2027 (Jahreswechsel)');
+  let threw = false, r28;
+  try { r28 = sb.R(new Date('2028-01-17T23:00:00Z')); } catch (e) { threw = true; }
+  ok(!threw && r28 === '2028-01-17', 'E10 nach 2027 kein Fehler; MLK-Tag 2028 wird als Handelstag gewertet (Liste endet 2027, #91)');
+}
+// ── E11 ──
+{
+  warnings.length = 0;
+  const s = snap(); s.strategyGates.strategies.neu_x = 'green';
+  const p = proj(s);
+  ok(p.gates.strategies.some(x => x.key === 'neu_x' && x.label === 'neu_x') && warnings.some(w => /unbekannte Strategie/.test(w)),
+     'E11 unbekannte Strategie mit Rohname und Warnung');
+}
+// ── E12 ──
+{
+  const s = snap(); s.briefingMeta.role = 'late';
+  ok(proj(s).datenstand === false, 'E12 Rolle late nicht zulaessig');
+  const o = snap(); o.briefingMeta.referenceDay = '2026-12-10'; o.last_trading_day = '2026-12-10';
+  ok(proj(o).datenstand === false, 'E12 aelterer Handelstag im KV nicht zulaessig');
+}
+
+console.log('RESULT ' + results.join(','));
+process.exit(fails ? 1 : 0);
