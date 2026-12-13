@@ -54,7 +54,8 @@
            749e790 -> ff0c243 (v1.0.2, gleicher Schluessel). Nach REVIEW-08: einmalige Uebernahme
            eines am heutigen lokalen Tag unter dem UTC-Schluessel gespeicherten Eintrags beim Laden
            (_morningCacheMigrateLegacy), nach REVIEW-09 nur beim ersten Laden (Merker
-           ko_mb_cache_migrated_v520). Tests E3/E5/E14-E20.
+           ko_mb_cache_migrated_v520; nach REVIEW-10 erst nach endgueltiger Entscheidung gesetzt,
+           Schreibfehler -> neuer Versuch). Tests E3/E5/E14-E20.
      v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
            v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
            (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
@@ -7269,26 +7270,31 @@ function _morningCacheKey(now) {
 // uebernommen, wenn er am heutigen lokalen Tag gespeichert wurde (_savedAt). Ein Eintrag vom
 // lokalen Vortag (gleicher UTC-Tag zwischen 0 und 1 Uhr MEZ) wird nicht als "heute" uebernommen.
 // Der alte Eintrag bleibt unveraendert stehen. Rueckgabe: true, wenn uebernommen wurde.
-// Einmalig (REVIEW-09): Nach dem ersten Versuch wird MB_CACHE_MIGRATED_KEY gesetzt, gleich mit
-// welchem Ergebnis. Danach laeuft die Uebernahme nie wieder; ein spaeter geloeschter neuer Eintrag
-// (z. B. durch runMorningBriefing vor einer Neuberechnung) wird nicht aus dem alten wiederhergestellt.
+// Einmalig (REVIEW-09/REVIEW-10): Der Merker MB_CACHE_MIGRATED_KEY wird erst gesetzt, wenn die
+// Entscheidung endgueltig ist, also nach erfolgreicher Uebernahme oder wenn nichts zu uebernehmen
+// ist. Scheitert das Schreiben des Eintrags (z. B. Speicher voll), bleibt der Merker ungesetzt und
+// der naechste Seitenaufruf versucht es erneut. Danach laeuft die Uebernahme nie wieder; ein spaeter
+// geloeschter neuer Eintrag (runMorningBriefing vor einer Neuberechnung) wird nicht wiederhergestellt.
 var MB_CACHE_MIGRATED_KEY = 'ko_mb_cache_migrated_v520';
 function _morningCacheMigrateLegacy(storage, now) {
+  var finish = function (result) {
+    try { storage.setItem(MB_CACHE_MIGRATED_KEY, (now || new Date()).toISOString()); } catch (e) {}
+    return result;
+  };
   try {
     if (storage.getItem(MB_CACHE_MIGRATED_KEY)) return false;
-    storage.setItem(MB_CACHE_MIGRATED_KEY, (now || new Date()).toISOString());
     var d = now || new Date();
     var key = _morningCacheKey(d);
     var legacy = 'morning_briefing_' + d.toISOString().slice(0, 10);
-    if (legacy === key || storage.getItem(key)) return false;
+    if (legacy === key || storage.getItem(key)) return finish(false);
     var raw = storage.getItem(legacy);
-    if (!raw) return false;
+    if (!raw) return finish(false);
     var obj = JSON.parse(raw);
     var saved = obj && obj._savedAt ? new Date(obj._savedAt) : null;
-    if (!saved || !isFinite(saved.getTime())) return false;
-    if (_morningCacheKey(saved) !== key) return false;
-    storage.setItem(key, raw);
-    return true;
+    if (!saved || !isFinite(saved.getTime())) return finish(false);
+    if (_morningCacheKey(saved) !== key) return finish(false);
+    storage.setItem(key, raw);          // wirft bei vollem Speicher -> kein Merker, neuer Versuch
+    return finish(true);
   } catch (e) { return false; }
 }
 try { if (typeof localStorage !== 'undefined') _morningCacheMigrateLegacy(localStorage); } catch (e) {}

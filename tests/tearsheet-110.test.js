@@ -539,6 +539,25 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   // Merker wird auch gesetzt, wenn nichts zu uebernehmen war
   const a6 = {}; M(mk(a6), now);
   ok(typeof a6['ko_mb_cache_migrated_v520'] === 'string', 'E20 Merker auch ohne Uebernahme gesetzt');
+  // REVIEW-10: Schreibfehler beim Eintrag (Speicher voll) -> kein Merker, naechster Aufruf versucht erneut
+  if (berlin) {
+    const a7 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
+    let full = true;
+    const st7 = { getItem: k => (k in a7 ? a7[k] : null),
+      setItem: (k, v) => { if (full && k === 'morning_briefing_2026-12-14') throw new Error('QuotaExceededError'); a7[k] = v; } };
+    const r7a = M(st7, now);
+    const noMark = !('ko_mb_cache_migrated_v520' in a7);
+    full = false;
+    const r7b = M(st7, now);
+    ok(r7a === false && noMark && r7b === true && JSON.parse(a7['morning_briefing_2026-12-14']).kiBriefing === 'neu' &&
+       typeof a7['ko_mb_cache_migrated_v520'] === 'string', 'E20 Speicher voll: kein Merker, zweiter Aufruf uebernimmt');
+  } else ok(true, 'E20 Speicher voll: kein Merker, zweiter Aufruf uebernimmt');
+  // schreibgeschuetzter Speicher: keine Ausnahme nach aussen, keine Uebernahme
+  const a8 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
+  const ro = { getItem: k => (k in a8 ? a8[k] : null), setItem: () => { throw new Error('SecurityError'); } };
+  let thrown = false, r8;
+  try { r8 = M(ro, now); } catch (e) { thrown = true; }
+  ok(!thrown && r8 === false && Object.keys(a8).length === 1, 'E20 schreibgeschuetzter Speicher: false, nichts geschrieben');
 }
 
 console.log('RESULT ' + results.join(','));
