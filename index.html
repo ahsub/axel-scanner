@@ -51,7 +51,9 @@
            Cache unter demselben Schluessel wie beim Schreiben. Nach REVIEW-07: ein Cache-Schluessel
            fuer alle Stellen nach lokalem Kalendertag (_morningCacheKey); sectorRS {} und fehlende
            Sektor-Schluessel als Teilfehler; Dark-Pool-Box nur bei DIX-Proxy 0-100; ko-home.js-Pin
-           749e790 -> ff0c243 (v1.0.2, gleicher Schluessel). Tests E3/E5/E14-E19.
+           749e790 -> ff0c243 (v1.0.2, gleicher Schluessel). Nach REVIEW-08: einmalige Uebernahme
+           eines am heutigen lokalen Tag unter dem UTC-Schluessel gespeicherten Eintrags beim Laden
+           (_morningCacheMigrateLegacy). Tests E3/E5/E14-E20.
      v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
            v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
            (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
@@ -7260,6 +7262,29 @@ function _morningCacheKey(now) {
   var m = d.getMonth() + 1, day = d.getDate();
   return 'morning_briefing_' + d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
 }
+
+// Einmaliger Uebergang (v520, REVIEW-08): Bis v520 schrieb runMorningBriefing unter dem UTC-Datum.
+// Fehlt unter dem neuen Schluessel ein Eintrag, wird der Eintrag unter dem heutigen UTC-Schluessel
+// uebernommen, wenn er am heutigen lokalen Tag gespeichert wurde (_savedAt). Ein Eintrag vom
+// lokalen Vortag (gleicher UTC-Tag zwischen 0 und 1 Uhr MEZ) wird nicht als "heute" uebernommen.
+// Der alte Eintrag bleibt unveraendert stehen. Rueckgabe: true, wenn uebernommen wurde.
+function _morningCacheMigrateLegacy(storage, now) {
+  try {
+    var d = now || new Date();
+    var key = _morningCacheKey(d);
+    var legacy = 'morning_briefing_' + d.toISOString().slice(0, 10);
+    if (legacy === key || storage.getItem(key)) return false;
+    var raw = storage.getItem(legacy);
+    if (!raw) return false;
+    var obj = JSON.parse(raw);
+    var saved = obj && obj._savedAt ? new Date(obj._savedAt) : null;
+    if (!saved || !isFinite(saved.getTime())) return false;
+    if (_morningCacheKey(saved) !== key) return false;
+    storage.setItem(key, raw);
+    return true;
+  } catch (e) { return false; }
+}
+try { if (typeof localStorage !== 'undefined') _morningCacheMigrateLegacy(localStorage); } catch (e) {}
 
 function _refreshHomeStatusTiles(manual) {
   var today    = new Date().toISOString().slice(0, 10);

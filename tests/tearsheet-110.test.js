@@ -35,6 +35,7 @@
  *   E17 Startseiten-Vorschau maskiert den KI-Text vor dem Basis-Markdown.
  *   E16b Wartepfad von openCachedBriefing ohne MCM-Kontext (Timer-Attrappen).
  *   E18 Ein Cache-Schluessel nach lokalem Kalendertag fuer alle Stellen; ko-home.js-Pin v1.0.2.
+ *   E20 Einmalige Uebernahme eines am heutigen lokalen Tag unter dem UTC-Schluessel gespeicherten Eintrags.
  *   E19 Dark-Pool-Box: nur DIX-Proxy 0..100 mit bekannter FINRA-Quelle, mit Stand.
  *   E13 VERHALTENS-GEGENPROBE: showMorningTearsheet() und saveTearsheetJSON() mit Attrappen fuer
  *      DOM, KoMarketState (abweichende Client-Ampel), _kvMasterData und Blob. Prueft die bekannten
@@ -480,8 +481,10 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   const exp = process.env.TZ === 'Europe/Berlin' ? 'morning_briefing_2026-12-13' : 'morning_briefing_2026-12-12';
   ok(k === exp, 'E18 Schluessel = lokaler Kalendertag (00:30 MEZ -> 13.12., in UTC 12.12.)');
   const sites = (src.match(/'morning_briefing_' \+ today/g) || []).length;
-  const uses = (src.match(/_morningCacheKey\(\)/g) || []).length;
-  ok(sites === 0 && uses >= 5, 'E18 alle Lese-/Schreibstellen nutzen _morningCacheKey (' + uses + ' Aufrufe, ' + sites + ' alte Stellen)');
+  // REVIEW-08: nur Code zaehlen, Kommentarzeilen ausnehmen
+  const codeLines = src.split('\n').filter(l => !/^\s*(\/\/|\*)/.test(l));
+  const uses = codeLines.filter(l => /_morningCacheKey\(\)/.test(l)).length;
+  ok(sites === 0 && uses === 5, 'E18 alle fuenf Lese-/Schreibstellen nutzen _morningCacheKey (' + uses + ' Codezeilen, ' + sites + ' alte Stellen)');
   ok(/ko-modules@ff0c243\/ko-home\.js/.test(src), 'E18 ko-home.js gepinnt auf v1.0.2 (gleicher Schluessel)');
 }
 // ── E19 (REVIEW-07): Dark-Pool-Box nur bei DIX-Proxy 0..100 und bekannter Quelle ──
@@ -500,6 +503,30 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   ok(run(Object.assign({}, base, { dixEtfBasket: 101 })).startsWith('none') && run(Object.assign({}, base, { dixEtfBasket: -1 })).startsWith('none'),
      'E19 ausserhalb 0..100 -> ausgeblendet');
   ok(run(Object.assign({}, base, { dixEtfBasketSource: 'heuristik' })).startsWith('none'), 'E19 unbekannte Quelle -> ausgeblendet');
+}
+
+// ── E20 (REVIEW-08): einmalige Uebernahme alter UTC-Eintraege ──
+{
+  const sb10 = {}; vm.createContext(sb10);
+  vm.runInContext(['_morningCacheKey', '_morningCacheMigrateLegacy'].map(n => grabOpt(n)).join('\n'), sb10);
+  const mk = (store) => ({ getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } });
+  const M = sb10._morningCacheMigrateLegacy || (() => 'fehlt');
+  const berlin = process.env.TZ === 'Europe/Berlin';
+  // 00:40 MEZ am 14.12. = 23:40Z am 13.12.; alter Eintrag unter UTC-Schluessel 2026-12-13
+  const now = new Date('2026-12-13T23:40:00Z');
+  const a1 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'neu', _savedAt: '2026-12-13T23:10:00Z' }) };
+  const r1 = M(mk(a1), now);
+  // In MEZ: um 00:10 lokal (14.12.) gespeichert -> uebernommen. In UTC: Schluessel gleich -> nichts zu tun.
+  ok(berlin ? (r1 === true && JSON.parse(a1['morning_briefing_2026-12-14']).kiBriefing === 'neu' && 'morning_briefing_2026-12-13' in a1)
+            : (r1 === false && !('morning_briefing_2026-12-14' in a1)), 'E20 Eintrag vom heutigen lokalen Tag wird uebernommen, alter bleibt');
+  const a2 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'gestern', _savedAt: '2026-12-13T15:00:00Z' }) };
+  ok(M(mk(a2), now) === false && !('morning_briefing_2026-12-14' in a2), 'E20 Eintrag vom lokalen Vortag wird nicht als heute uebernommen');
+  const a3 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'x', _savedAt: '2026-12-13T23:10:00Z' }),
+               'morning_briefing_2026-12-14': JSON.stringify({ kiBriefing: 'vorhanden' }) };
+  M(mk(a3), now);
+  ok(JSON.parse(a3['morning_briefing_2026-12-14']).kiBriefing === 'vorhanden', 'E20 vorhandener neuer Eintrag wird nie ueberschrieben');
+  const a4 = { 'morning_briefing_2026-12-13': JSON.stringify({ kiBriefing: 'x' }) };
+  ok(M(mk(a4), now) === false, 'E20 ohne _savedAt keine Uebernahme');
 }
 
 console.log('RESULT ' + results.join(','));
