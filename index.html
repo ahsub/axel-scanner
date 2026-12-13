@@ -45,7 +45,10 @@
            Prozente 0-100, Zaehler ganzzahlig >= 0) und fehlenden Pflichtfeldern als Teilfehler;
            Sektor-RS im eigenen Prompt ohne null->0; PCR mit Stand; FINRA-Kennung finra_regshodaily
            auch im Tearsheet; Dark-Pool-Box als "DIX-Proxy" mit Quelle und Stand; Herkunftszeile
-           der Faktoren; Fehler-Fallback des Tearsheets maskiert den KI-Text (XSS). Tests E3/E5/E14/E15.
+           der Faktoren; Fehler-Fallback des Tearsheets maskiert den KI-Text (XSS); gespeicherter
+           Fehl-/Hinweiszustand laesst sich wieder oeffnen (_cachedBriefingOpenable); Startseiten-
+           Vorschau maskiert KI-Text und Fehlertext vor dem Markdown (_homeBriefingHtml) und liest den
+           Cache unter dem UTC-Datum wie beim Schreiben. Tests E3/E5/E14-E17.
      v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
            v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
            (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
@@ -7295,12 +7298,32 @@ function _refreshHomeStatusTiles(manual) {
   }
 }
 
+function _cachedBriefingOpenable(cached) {
+  return !!(cached && typeof cached === 'object'
+    && (cached.kiBriefing || cached.kiBriefingFailed || cached.kiBriefingNotice || cached.serverSnapshot));
+}
+
+// Startseiten-Vorschau des gespeicherten Briefings (v520): Text zuerst maskieren, dann Basis-Markdown.
+// Vorher wurde der KI-Text unmaskiert per innerHTML eingesetzt (gleiche Klasse wie REVIEW-06 Befund 4).
+function _homeBriefEsc(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function _homeBriefingHtml(text) {
+  return _homeBriefEsc(text || '')
+    .replace(/^## (.+)$/gm, '<div style="font-weight:700;margin-top:.6rem;color:var(--text)">$1</div>')
+    .replace(/^### (.+)$/gm, '<div style="font-weight:600;margin-top:.4rem;color:var(--text2)">$1</div>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
+}
+
 function openCachedBriefing() {
   var today    = new Date().toISOString().slice(0, 10);
   var cacheKey = 'morning_briefing_' + today;
   try {
     var cached = JSON.parse(localStorage.getItem(cacheKey));
-    if (cached && cached.kiBriefing) {
+    // v520 (REVIEW-06 Befund 3.6): auch ein gespeicherter Fehl- oder Hinweiszustand ist ein
+    // Zustand, der sich wieder oeffnen laesst (Tearsheet zeigt dann die Meldung, keinen Text).
+    if (_cachedBriefingOpenable(cached)) {
       // v378-FIX: _lastMseResult muss MCM-Downgrades enthalten bevor Tearsheet öffnet.
       // Falls MCM noch nicht gelaufen (_context fehlt), kurz warten und dann öffnen.
       // Max. 3s Wartezeit, danach Öffnung mit verfügbarem Stand (fail-open).
@@ -7368,8 +7391,9 @@ function renderHomeLanding() {
   renderUserChangelog();
 
   // Letztes Morning Briefing aus localStorage laden
-  var today = new Date().toLocaleDateString('de-DE',
-    {day:'2-digit',month:'2-digit',year:'numeric'}).split('.').reverse().join('-');
+  // v520: Schluessel nach UTC-Datum wie beim Schreiben (runMorningBriefing) und in
+  // openCachedBriefing; vorher Ortsdatum -> zwischen 0 und 1 Uhr MEZ anderer Schluessel.
+  var today = new Date().toISOString().slice(0, 10);
   var cacheKey = 'morning_briefing_' + today;
   var cached = null;
   try { cached = JSON.parse(localStorage.getItem(cacheKey)); } catch(e) {}
@@ -7380,12 +7404,7 @@ function renderHomeLanding() {
   if (cached && cached.kiBriefing) {
     if (txtEl) {
       // Vollständigen Text mit Basis-Markdown anzeigen
-      var formatted = (cached.kiBriefing||'')
-        .replace(/^## (.+)$/gm,'<div style="font-weight:700;margin-top:.6rem;color:var(--text)">$1</div>')
-        .replace(/^### (.+)$/gm,'<div style="font-weight:600;margin-top:.4rem;color:var(--text2)">$1</div>')
-        .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
-        .replace(/\n/g,'<br>');
-      txtEl.innerHTML = formatted;
+      txtEl.innerHTML = _homeBriefingHtml(cached.kiBriefing);
       txtEl.style.color = 'var(--text2)';
       var rb=document.getElementById('home-refresh-btn');
       if(rb) rb.style.display='block';
@@ -7395,8 +7414,8 @@ function renderHomeLanding() {
     // v291: Letzter Versuch ist fehlgeschlagen — klar als Fehler kennzeichnen,
     // nicht als "erfolgreiches Briefing" tarnen (war der eigentliche Bug).
     if (txtEl) {
-      txtEl.innerHTML = '<span style="color:var(--red)">⚠ Letzter Versuch (' + (cached.time||'—') + ' Uhr) fehlgeschlagen</span><br>'
-        + '<span style="color:var(--text3);font-size:11px">' + (cached.kiError || 'Unbekannter Fehler') + '</span>';
+      txtEl.innerHTML = '<span style="color:var(--red)">⚠ Letzter Versuch (' + _homeBriefEsc(cached.time||'—') + ' Uhr) fehlgeschlagen</span><br>'
+        + '<span style="color:var(--text3);font-size:11px">' + _homeBriefEsc(cached.kiError || 'Unbekannter Fehler') + '</span>';
       txtEl.style.color = 'var(--text2)';
     }
     if (timeEl) timeEl.textContent = '⚠ Letzter Versuch fehlgeschlagen (' + (cached.time||'—') + ' Uhr) — Neu versuchen';

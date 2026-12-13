@@ -31,6 +31,8 @@
  *      einzelnes fehlendes Pflichtfeld -> Nebenhinweis; optionale Felder (dixSource, Sektor-Werte) nicht.
  *   E14 Fehler-Fallback des Tearsheets maskiert den KI-Text (XSS).
  *   E15 Sektor-RS-Zeile des eigenen Prompts: fehlender Wert "n/v", nie 0.
+ *   E16 Gespeicherter KI-Fehl-/Hinweiszustand laesst sich ueber openCachedBriefing wieder oeffnen.
+ *   E17 Startseiten-Vorschau maskiert den KI-Text vor dem Basis-Markdown.
  *   E13 VERHALTENS-GEGENPROBE: showMorningTearsheet() und saveTearsheetJSON() mit Attrappen fuer
  *      DOM, KoMarketState (abweichende Client-Ampel), _kvMasterData und Blob. Prueft die bekannten
  *      Fehler: Ampeln weichen von strategyGates ab (B3/B14), Kopf zeigt Renderzeit statt Handelstag
@@ -410,6 +412,31 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   const sb4 = {}; vm.createContext(sb4); vm.runInContext(grabOpt('_sektorPromptTxt'), sb4);
   const t = sb4._sektorPromptTxt ? sb4._sektorPromptTxt([{ sym: 'XLK', rs5d: null, rs1d: 0.5 }, { sym: 'XLF', rs5d: 0, rs1d: null }, { sym: 'XLE', rs5d: -1.26, rs1d: -0.4 }]) : '';
   ok(t === 'XLKn/v↑ | XLF+0.0% | XLE-1.3%↓', 'E15 Sektor-RS: fehlender Wert n/v, echte 0 bleibt 0 (' + t + ')');
+}
+
+// ── E16 (REVIEW-06 Befund 3.6): gespeicherter Fehlzustand laesst sich wieder oeffnen ──
+{
+  const sb5 = {}; vm.createContext(sb5); vm.runInContext(grabOpt('_cachedBriefingOpenable'), sb5);
+  const f = sb5._cachedBriefingOpenable || (() => null);
+  ok(f({ kiBriefing: null, kiBriefingFailed: true, kiError: 'x' }) === true && f({ kiBriefingNotice: 'Kein verifizierter Marktstand' }) === true &&
+     f({ kiBriefing: 'Text' }) === true && f(null) === false && f({}) === false, 'E16 Fehl- und Hinweiszustand oeffnbar, leerer Cache nicht');
+  // Verhalten: openCachedBriefing ruft showMorningTearsheet mit dem gespeicherten Fehlzustand auf
+  const shown = [];
+  const store = { ['morning_briefing_' + new Date().toISOString().slice(0, 10)]: JSON.stringify({ kiBriefing: null, kiBriefingFailed: true, kiError: 'Timeout' }) };
+  const sb6 = { localStorage: { getItem: k => store[k] || null }, showMorningTearsheet: r => shown.push(r), showKoToast() {},
+    setTimeout() {}, Date };
+  sb6.window = sb6; sb6.window._lastMseResult = { strategies: {}, _context: {} }; sb6.addEventListener = () => {}; sb6.removeEventListener = () => {};
+  vm.createContext(sb6);
+  vm.runInContext(['_cachedBriefingOpenable', 'openCachedBriefing'].map(n => grabOpt(n)).join('\n'), sb6);
+  try { sb6.openCachedBriefing(); } catch (e) {}
+  ok(shown.length === 1 && shown[0].kiBriefingFailed === true, 'E16 openCachedBriefing oeffnet gespeicherten KI-Fehlzustand');
+}
+// ── E17: Startseiten-Vorschau maskiert den KI-Text vor dem Markdown ──
+{
+  const sb7 = {}; vm.createContext(sb7); vm.runInContext(['_homeBriefEsc', '_homeBriefingHtml'].map(n => grabOpt(n)).join('\n'), sb7);
+  const h = sb7._homeBriefingHtml ? sb7._homeBriefingHtml('## Lage\n**fest** <img src=x onerror="alert(1)">') : '<img';
+  ok(h.indexOf('<img') < 0 && h.indexOf('&lt;img') >= 0 && /<strong>fest<\/strong>/.test(h) && /font-weight:700[^>]*>Lage</.test(h),
+     'E17 Startseiten-Vorschau maskiert HTML, Markdown bleibt');
 }
 
 console.log('RESULT ' + results.join(','));
