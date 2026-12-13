@@ -511,8 +511,9 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   // bleibt unangetastet, der neue Schluessel ist der lokale Kalendertag (E18).
   ok(src.indexOf('function _morningCacheMigrateLegacy') < 0 && src.indexOf('ko_mb_cache_migrated_v520') < 0,
      'E20 keine Uebernahme-Logik und kein Merker im Code');
-  ok(/Kein automatischer Uebergang alter UTC-Eintraege/.test(src) && /0-2 Uhr MESZ/.test(src),
-     'E20 Einschraenkung (MEZ 0-1 Uhr, MESZ 0-2 Uhr) im Code dokumentiert');
+  ok(/Kein automatischer Uebergang alter UTC-Eintraege/.test(src) &&
+     /00:00 bis vor 01:00 Uhr MEZ/.test(src) && /00:00 bis vor\s*\/\/\s*02:00 Uhr MESZ/.test(src),
+     'E20 Einschraenkung mit beiden Zeitspannen (MEZ, MESZ) im Code dokumentiert');
 }
 
 console.log('RESULT ' + results.join(','));

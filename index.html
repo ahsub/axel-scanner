@@ -7265,10 +7265,13 @@ function _morningCacheKey(now) {
 
 // Kein automatischer Uebergang alter UTC-Eintraege (v520, Entscheidung nach REVIEW-11): Bis v520
 // schrieb runMorningBriefing unter dem UTC-Datum. Ein am Tag des Updates in der Zeitspanne, in der
-// lokales und UTC-Datum auseinanderfallen (Europe/Berlin: 0-1 Uhr MEZ, 0-2 Uhr MESZ), gespeicherter
-// Eintrag wird unter dem neuen Schluessel nicht gefunden. Er bleibt im Speicher unveraendert stehen;
-// es wird hoechstens einmal neu gerechnet. Eine Uebernahme-Logik wurde in REVIEW-08 bis REVIEW-11
-// geprueft und wegen ihrer Randfaelle bewusst wieder entfernt (uiq-tracker #110).
+// lokales und UTC-Datum auseinanderfallen (Europe/Berlin: 00:00 bis vor 01:00 Uhr MEZ, 00:00 bis vor
+// 02:00 Uhr MESZ), gespeicherter Eintrag wird unter dem neuen Schluessel nicht gefunden. Er bleibt im
+// Speicher unveraendert stehen. Folge: Der naechste manuell gestartete Lauf rechnet ohne die
+// Rueckfrage vor dem Ueberschreiben (die nur einen gespeicherten kiBriefing-Text erkennt; nach einem
+// gespeicherten KI-Fehlzustand gilt das wie bisher auch sonst). Beim blossen Oeffnen der Startseite
+// wird nicht gerechnet. Eine Uebernahme-Logik wurde in REVIEW-08 bis REVIEW-11 geprueft und wegen
+// ihrer Randfaelle bewusst wieder entfernt (uiq-tracker #110).
 
 function _refreshHomeStatusTiles(manual) {
   var today    = new Date().toISOString().slice(0, 10);
