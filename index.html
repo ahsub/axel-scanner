@@ -41,6 +41,11 @@
            rekursiv eingefrorenen Projektion. DIX-Bezeichnung "Proxy: FINRA Off-Exchange-Short-
            Volume-Quote", Quelle finra_regsho_csv, SqueezeMetrics-DIX nie mit dixSource *_fallback.
            Tests: tests/tearsheet-110.test.js.
+           Nachtrag nach REVIEW-06 (13.12.2026): T-Vertrag mit Wertebereichen je Feld (PCR > 0,
+           Prozente 0-100, Zaehler ganzzahlig >= 0) und fehlenden Pflichtfeldern als Teilfehler;
+           Sektor-RS im eigenen Prompt ohne null->0; PCR mit Stand; FINRA-Kennung finra_regshodaily
+           auch im Tearsheet; Dark-Pool-Box als "DIX-Proxy" mit Quelle und Stand; Herkunftszeile
+           der Faktoren; Fehler-Fallback des Tearsheets maskiert den KI-Text (XSS). Tests E3/E5/E14/E15.
      v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
            v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
            (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
@@ -2872,7 +2877,7 @@ background:var(--bg3);color:var(--text2)">↓ Bear</button>
       </div>
     </div>
     <div id="dp-finra-dix-box" style="display:none;font-size:12px;padding:8px 10px;margin-top:.5rem;border-radius:6px;background:rgba(34,197,94,0.08);border-left:3px solid var(--green)">
-      <b style="color:var(--green)">✓ Echter DIX (ETF-Korb)</b> — <span id="dp-finra-dix-val" style="font-weight:600">—</span>
+      <b style="color:var(--green)">DIX-Proxy (ETF-Korb)</b> — <span id="dp-finra-dix-val" style="font-weight:600">—</span>
       <span style="color:var(--text3);font-size:10px;display:block;margin-top:2px">Proxy: FINRA Off-Exchange-Short-Volume-Quote · SPY/QQQ/IWM/DIA · strukturell höher als klassischer S&amp;P-500-DIX, nicht 1:1 vergleichbar</span>
     </div>
     <div id="dp-dix-info" style="font-size:11px;color:var(--text3);margin-top:.5rem;line-height:1.5;padding:6px 8px;background:var(--bg3);border-radius:6px">
@@ -21216,6 +21221,16 @@ function _briefingMissingText(r) {
   if (r.kiBriefingFailed) return 'Eigener KI-Aufruf fehlgeschlagen: ' + (r.kiError || 'unbekannter Fehler');
   return r.kiBriefingNotice || null;
 }
+// Sektor-RS-Zeile fuer den eigenen Prompt (v520, REVIEW-06 Befund 2): null nie als 0.
+// Fehlender 5T-Wert -> "n/v"; Pfeil nur bei gueltigem 1T-Wert.
+function _sektorPromptTxt(data) {
+  return (data || []).slice(0, 8).map(function (r) {
+    var p = r.rs5d, d = r.rs1d;
+    var pTxt = (typeof p === 'number' && isFinite(p)) ? ((p >= 0 ? '+' : '') + p.toFixed(1) + '%') : 'n/v';
+    var dTxt = (typeof d === 'number' && isFinite(d)) ? (d >= 0.3 ? '↑' : d <= -0.3 ? '↓' : '→') : '';
+    return r.sym + pTxt + dTxt;
+  }).join(' | ');
+}
 function _escHtml112(t) {
   return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -24491,9 +24506,7 @@ async function runMorningBriefing(forceRefresh) {
       // sektorTxt aus _sektorData (kompakter Text für KI-Prompt)
       var sektorTxt = '—';
       if (window._sektorData && _sektorData.length) {
-        sektorTxt = _sektorData.slice(0,8).map(function(r){
-          var p=r.rs5d||0; return r.sym+(p>=0?'+':'')+p.toFixed(1)+'%'+(r.rs1d>=0.3?'↑':r.rs1d<=-0.3?'↓':'→');
-        }).join(' | ');
+        sektorTxt = _sektorPromptTxt(_sektorData);
       } else { sektorTxt = sektorRsTxt; }
 
       // Nur vorhandene Werte in den Prompt aufnehmen
@@ -24881,7 +24894,7 @@ function _applyMorningResults(results) {
     fb.innerHTML = '<div style="background:var(--bg2);border-radius:12px;padding:1.5rem;max-width:500px;width:100%">'
       + '<div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:1rem">Morning Briefing Zusammenfassung</div>'
       + '<pre style="font-size:11px;color:var(--text);white-space:pre-wrap;line-height:1.6">'
-      + (results.kiBriefing || _escHtml112(_briefingMissingText(results) || 'Keine Markt-Einschätzung verfügbar')) + '</pre>'
+      + _escHtml112(results.kiBriefing || _briefingMissingText(results) || 'Keine Markt-Einschätzung verfügbar') + '</pre>'
       + '<button onclick="closeTearsheet()" style="margin-top:1rem;padding:6px 16px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;font-size:12px">Schließen</button>'
       + '</div>';
     document.body.appendChild(fb);
@@ -25118,18 +25131,23 @@ var TS_GATE_VALUES = ['green', 'amber', 'red'];
 var TS_MAX_FUTURE_MS = 10 * 60 * 1000;      // generated hoechstens 10 Min. in der Zukunft
 var TS_MAX_AGE_DAYS = 4;                     // Lauf hoechstens 4 Kalendertage nach dem Handelstag
 // Feldschema des Blocks "tearsheet" (Server: _TEARSHEET_FIELDS, market_aggregator.py v5.51.0)
+// Typen (Konzept 04 §3, T-Vertrag): num = endliche Zahl; pos = endliche Zahl > 0; pct = 0..100;
+// int0 = ganze Zahl >= 0; str; bool. Nachgestelltes '?' = optionales Feld: null ist dort zulaessig
+// (z. B. dixSource, nur im Fallback gesetzt). Bei Pflichtfeldern loest null/undefined den
+// Nebenhinweis "Teilwerte fehlen im Server-Stand" aus (REVIEW-06 Befund 1).
 var TS_BLOCK_SCHEMA = {
-  vixTerm: { vix: 'num', vix3m: 'num', ratio_3m_spot: 'num', structure: 'str', signal: 'str' },
-  pcr: { pcr: 'num', source: 'str', proxy: 'bool', signal: 'str', date: 'str' },
-  dixGex: { dix: 'num', gex: 'num', date: 'str', source: 'str', dixSource: 'str', proxy: 'bool',
-            dixEtfBasket: 'num', dixEtfBasketDate: 'str', dixEtfBasketSource: 'str', dixEtfBasketSize: 'num' },
-  iosMarket: { iosMarketScore: 'num', iosMarketRating: 'str', iosMarketDecision: 'str', iosMarketMode: 'str',
+  vixTerm: { vix: 'pos', vix3m: 'pos', ratio_3m_spot: 'pos', structure: 'str', signal: 'str' },
+  pcr: { pcr: 'pos', source: 'str', proxy: 'bool', signal: 'str', date: 'str' },
+  dixGex: { dix: 'pct', gex: 'num', date: 'str', source: 'str', dixSource: 'str?', proxy: 'bool',
+            dixEtfBasket: 'pct', dixEtfBasketDate: 'str', dixEtfBasketSource: 'str', dixEtfBasketSize: 'int0' },
+  iosMarket: { iosMarketScore: 'pct', iosMarketRating: 'str', iosMarketDecision: 'str', iosMarketMode: 'str',
                iosMarketTrend: 'num', iosMarketBreadth: 'num', iosMarketRisk: 'num',
                iosMarketMom: 'num', iosMarketRotation: 'num' },
-  distributionDays: { dd_spy: 'num', dd_qqq: 'num', dd_max: 'num', dd_score: 'num', dd_alert: 'bool',
-                      dd_severity: 'str', dd_lookback: 'num' }
+  distributionDays: { dd_spy: 'int0', dd_qqq: 'int0', dd_max: 'int0', dd_score: 'int0', dd_alert: 'bool',
+                      dd_severity: 'str', dd_lookback: 'int0' }
 };
-var TS_SECTOR_SCHEMA = { rs5: 'num', rs20: 'num', rs60: 'num', trend: 'str' };
+// Sektor-RS: je Sektor Zahlen oder null (Konzept 04 §3 ausdruecklich), daher alle optional
+var TS_SECTOR_SCHEMA = { rs5: 'num?', rs20: 'num?', rs60: 'num?', trend: 'str?' };
 // Faktor-Zeilen aus marketContext.factors (Server) bzw. im Live-Fall aus dem Client-Kontext
 var TS_FACTOR_ROWS = [
   ['vix', 'VIX', ''], ['vvix', 'VVIX', 'label'], ['skew', 'SKEW', 'label'],
@@ -25193,11 +25211,18 @@ function _tsContractCore(snap, now) {
 }
 
 function _tsClean(v, type) {
-  if (v === null || v === undefined) return { v: null, bad: false };
-  if (type === 'num') return _tsFinite(v) ? { v: v, bad: false } : { v: null, bad: true };
-  if (type === 'str') return typeof v === 'string' ? { v: v, bad: false } : { v: null, bad: true };
-  if (type === 'bool') return typeof v === 'boolean' ? { v: v, bad: false } : { v: null, bad: true };
-  return { v: null, bad: true };
+  var optional = typeof type === 'string' && type.charAt(type.length - 1) === '?';
+  var t = optional ? type.slice(0, -1) : type;
+  if (v === null || v === undefined) return { v: null, bad: !optional };
+  var ok;
+  if (t === 'num') ok = _tsFinite(v);
+  else if (t === 'pos') ok = _tsFinite(v) && v > 0;
+  else if (t === 'pct') ok = _tsFinite(v) && v >= 0 && v <= 100;
+  else if (t === 'int0') ok = _tsFinite(v) && v >= 0 && Math.floor(v) === v;
+  else if (t === 'str') ok = typeof v === 'string';
+  else if (t === 'bool') ok = typeof v === 'boolean';
+  else ok = false;
+  return ok ? { v: v, bad: false } : { v: null, bad: true };
 }
 
 // Stufe T: jedes Unterfeld einzeln. Rueckgabe {blocks, partial}; ungueltig/fehlend -> null.
@@ -25375,16 +25400,20 @@ function _tsRenderHtml(p) {
   html += sec(p.datenstand ? 'MESSWERTE (SERVER-STAND)' : 'MESSWERTE · LIVE (CLIENT) · ' + p.renderedAt.slice(11, 16) + ' UTC',
     '<table id="ts-factors" style="width:100%;border-collapse:collapse">' +
     p.factors.map(function (f) { return row(f.label, f.value == null ? '—' : f.value + (f.signal ? ' [' + f.signal + ']' : '')); }).join('') +
-    '</table>');
+    '</table>' +
+    // Herkunft (REVIEW-06 Befund 3): Server-Faktoren tragen keinen eigenen Stichtag
+    (p.datenstand ? '<div id="ts-factors-origin" style="margin-top:.3rem;font-size:9px;color:var(--text3)">Stand: Server-Lauf vom ' +
+      _tsEsc(p.generated.replace('T', ' ').replace(/\.\d+Z$|Z$/, '')) + ' UTC; die Faktoren tragen keinen eigenen Stichtag.</div>' : ''));
   // Block-Zeilen (nur Server-Stand)
   if (p.blocks) {
     var b = p.blocks, rows = '';
     var vt = b.vixTerm;
     rows += row('VIX-Termstruktur (VIX3M/VIX)', vt && vt.ratio_3m_spot != null ? vt.ratio_3m_spot + (vt.structure ? ' · ' + vt.structure : '') : null);
     var pc = b.pcr;
-    rows += row('PCR', pc && pc.pcr != null ? pc.pcr + ' [' + (pc.source === 'vix_proxy' ? 'VIX-Proxy' : pc.source === 'cboe' ? 'CBOE' : (pc.source || 'Quelle unbekannt')) + ']' + (pc.signal ? ' (' + pc.signal + ')' : '') : null);
+    rows += row('PCR', pc && pc.pcr != null ? pc.pcr + ' [' + (pc.source === 'vix_proxy' ? 'VIX-Proxy, Stand Server-Lauf' : pc.source === 'cboe' ? 'CBOE' : (pc.source || 'Quelle unbekannt')) + ']' + (pc.signal ? ' (' + pc.signal + ')' : '') +
+      (pc.source !== 'vix_proxy' ? ' · Stand ' + (_tsIsoDayOk(pc.date) ? pc.date : '—') : '') : null);
     var dg = b.dixGex;
-    rows += row('DIX-Proxy (FINRA Off-Exchange-Short-Volume-Quote)', dg && dg.dixEtfBasket != null && dg.dixEtfBasketSource === 'finra_regsho_csv'
+    rows += row('DIX-Proxy (FINRA Off-Exchange-Short-Volume-Quote)', dg && dg.dixEtfBasket != null && (dg.dixEtfBasketSource === 'finra_regsho_csv' || dg.dixEtfBasketSource === 'finra_regshodaily')
       ? dg.dixEtfBasket + ' % · Stand ' + (dg.dixEtfBasketDate || '—') : null);
     var dixOk = dg && dg.source === 'squeezemetrics' && dg.dix != null && !(typeof dg.dixSource === 'string' && /_fallback$/.test(dg.dixSource));
     rows += row('DIX (SqueezeMetrics)', dixOk ? dg.dix + ' % · Stand ' + (dg.date || '—') : null);
@@ -28060,14 +28089,16 @@ async function loadDarkPool(forceReload) {
       .forEach(id => _dpSet(id, 'N/A'));
   }
 
-  // ── Echter FINRA-DIX (ETF-Korb), separat von der Volumen-Heuristik ──
+  // ── DIX-Proxy (FINRA-ETF-Korb), separat von der Volumen-Heuristik ──
   var _finraBox = document.getElementById('dp-finra-dix-box');
   if (_finraBox) {
     var _fd = (window._alphaData && _alphaData.market && _alphaData.market.dixGex) ? _alphaData.market.dixGex : null;
-    if (_fd && _fd.dixEtfBasket != null) {
+    // Nur bei bekannter FINRA-Quelle und gueltigem Wert anzeigen, mit Stand (REVIEW-06 Befund 3)
+    if (_fd && typeof _fd.dixEtfBasket === 'number' && isFinite(_fd.dixEtfBasket)
+        && (_fd.dixEtfBasketSource === 'finra_regsho_csv' || _fd.dixEtfBasketSource === 'finra_regshodaily')) {
       _finraBox.style.display = 'block';
       var _fdValEl = document.getElementById('dp-finra-dix-val');
-      if (_fdValEl) _fdValEl.textContent = _fd.dixEtfBasket + '%';
+      if (_fdValEl) _fdValEl.textContent = _fd.dixEtfBasket + '% · Stand ' + (_fd.dixEtfBasketDate || '—');
     } else {
       _finraBox.style.display = 'none';
     }

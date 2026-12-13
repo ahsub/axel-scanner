@@ -27,6 +27,10 @@
  *      (dokumentiertes Verhalten, Pflege ueber #91).
  *   E11 Unbekannter Strategieschluessel: Anzeige mit Rohname, Konsolenwarnung.
  *   E12 Laufreihenfolge (Client-Sicht): aelterer Handelstag / late-Rolle nicht zulaessig.
+ *   E3 (v520-Nachtrag, REVIEW-06): Wertebereiche je Feld (PCR > 0, Prozent 0–100, Zaehler ganzzahlig >= 0),
+ *      einzelnes fehlendes Pflichtfeld -> Nebenhinweis; optionale Felder (dixSource, Sektor-Werte) nicht.
+ *   E14 Fehler-Fallback des Tearsheets maskiert den KI-Text (XSS).
+ *   E15 Sektor-RS-Zeile des eigenen Prompts: fehlender Wert "n/v", nie 0.
  *   E13 VERHALTENS-GEGENPROBE: showMorningTearsheet() und saveTearsheetJSON() mit Attrappen fuer
  *      DOM, KoMarketState (abweichende Client-Ampel), _kvMasterData und Blob. Prueft die bekannten
  *      Fehler: Ampeln weichen von strategyGates ab (B3/B14), Kopf zeigt Renderzeit statt Handelstag
@@ -250,6 +254,27 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   const pc = proj(c);
   ok(pc.blocks.iosMarket.iosMarketScore === null && pc.blocks.iosMarket.iosMarketTrend === 15 && pc.blocks.pcr === null &&
      pc.blocks.vixTerm.ratio_3m_spot === 1.042 && pc.partialNotice === true, 'E3 nur betroffene Werte fehlen');
+  // REVIEW-06 Befund 1: Wertebereiche (Konzept 04 §3) und fehlende Pflichtfelder
+  const rangeCases = [
+    ['pcr', 'pcr', 0], ['pcr', 'pcr', -1], ['vixTerm', 'ratio_3m_spot', 0], ['dixGex', 'dix', 100.5], ['dixGex', 'dix', -0.1],
+    ['dixGex', 'dixEtfBasket', 101], ['dixGex', 'dixEtfBasketSize', 2.5], ['iosMarket', 'iosMarketScore', 120],
+    ['iosMarket', 'iosMarketScore', -1], ['distributionDays', 'dd_max', -1], ['distributionDays', 'dd_spy', 2.5],
+    ['distributionDays', 'dd_lookback', 'x']
+  ];
+  const badRange = rangeCases.filter(([b, f, v]) => { const x = snap(); x.tearsheet[b][f] = v; const px = proj(x);
+    return !(px.blocks[b][f] === null && px.partialNotice === true && px.gates !== null); });
+  ok(badRange.length === 0, 'E3 Wert ausserhalb des Bereichs -> "—" und Nebenhinweis (' + rangeCases.length + ' Faelle)' + (badRange.length ? ' FEHLT: ' + JSON.stringify(badRange) : ''));
+  const edge = snap(); edge.tearsheet.dixGex.dix = 0; edge.tearsheet.dixGex.dixEtfBasket = 100; edge.tearsheet.iosMarket.iosMarketScore = 0;
+  edge.tearsheet.distributionDays.dd_max = 0; edge.tearsheet.dixGex.gex = -2.5;
+  const pe = proj(edge);
+  ok(pe.partialNotice === false && pe.blocks.dixGex.dix === 0 && pe.blocks.dixGex.dixEtfBasket === 100 && pe.blocks.dixGex.gex === -2.5 &&
+     pe.blocks.distributionDays.dd_max === 0, 'E3 Grenzwerte 0/100 und negatives GEX gueltig');
+  const nu = snap(); nu.tearsheet.vixTerm.ratio_3m_spot = null; const pn = proj(nu);
+  ok(pn.partialNotice === true && pn.blocks.vixTerm.ratio_3m_spot === null && pn.blocks.vixTerm.vix === 23.25, 'E3 einzelnes Pflichtfeld null -> Nebenhinweis');
+  const un = snap(); delete un.tearsheet.distributionDays.dd_severity;
+  ok(proj(un).partialNotice === true, 'E3 einzelnes Pflichtfeld fehlt -> Nebenhinweis');
+  const op = snap(); op.tearsheet.dixGex.dixSource = null; op.tearsheet.sectorRS.SEC_B.rs60 = null;
+  ok(proj(op).partialNotice === false, 'E3 optionale Felder (dixSource, Sektor-Werte) null -> kein Nebenhinweis');
   const d = snap(); delete d.tearsheet;
   ok(proj(d).gates !== null && proj(d).partialNotice === true, 'E3 Block fehlt ganz (Server < v5.51.0): Ampeln bleiben, Nebenhinweis');
   ok(fval(proj(snap()), 'intermarket_score') === 'steigend', 'E3 String-Faktorwert bleibt erhalten');
@@ -269,7 +294,13 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   let h = sb.H(proj(snap()));
   ok(/DIX-Proxy \(FINRA Off-Exchange-Short-Volume-Quote\)<\/td>[^<]*<td[^>]*>54\.81 % · Stand 2026-12-11/.test(h), 'E5 FINRA-Proxy mit Stand');
   ok(/DIX \(SqueezeMetrics\)<\/td>[^<]*<td[^>]*>43\.67 %/.test(h), 'E5 SqueezeMetrics-DIX ohne Fallback angezeigt');
-  ok(/PCR<\/td>[^<]*<td[^>]*>1\.11 \[VIX-Proxy\] \(ÜBERVERKAUFT\)/.test(h), 'E5 PCR mit Quelle und Signal');
+  ok(/PCR<\/td>[^<]*<td[^>]*>1\.11 \[VIX-Proxy, Stand Server-Lauf\] \(ÜBERVERKAUFT\)/.test(h), 'E5 PCR mit Quelle und Signal');
+  // REVIEW-06 Befund 3: PCR-Stand bei echter Quelle, alte FINRA-Kennung auch im Tearsheet
+  const sc = snap(); sc.tearsheet.pcr = { pcr: 0.92, source: 'cboe', proxy: false, signal: 'NEUTRAL', date: '2026-12-11' };
+  ok(/PCR<\/td>[^<]*<td[^>]*>0\.92 \[CBOE\] \(NEUTRAL\) · Stand 2026-12-11/.test(sb.H(proj(sc))), 'E5 PCR (CBOE) mit Stand');
+  const sd = snap(); sd.tearsheet.dixGex.dixEtfBasketSource = 'finra_regshodaily';
+  ok(/DIX-Proxy \(FINRA Off-Exchange-Short-Volume-Quote\)<\/td>[^<]*<td[^>]*>54\.81 % · Stand 2026-12-11/.test(sb.H(proj(sd))), 'E5 FINRA-Kennung finra_regshodaily im Tearsheet erkannt');
+  ok(/id="ts-factors-origin"[^>]*>Stand: Server-Lauf vom 2026-12-12 11:46:38 UTC; die Faktoren tragen keinen eigenen Stichtag/.test(h), 'E5 Herkunftszeile der Faktoren');
   ok(/Treasury Stress \(MCM, Server, ohne Auktionsdaten\)<\/td>[^<]*<td[^>]*>42\/100/.test(h), 'E5 Treasury mit Server-Bezeichnung');
   const s = snap(); s.tearsheet.dixGex.dixSource = 'finra_regsho_csv_fallback';
   h = sb.H(proj(s));
@@ -360,6 +391,25 @@ const fval = (p, id) => (p.factors.find(f => f.id === id) || {}).value;
   ok(proj(s).datenstand === false, 'E12 Rolle late nicht zulaessig');
   const o = snap(); o.briefingMeta.referenceDay = '2026-12-10'; o.last_trading_day = '2026-12-10';
   ok(proj(o).datenstand === false, 'E12 aelterer Handelstag im KV nicht zulaessig');
+}
+
+// ── E14 (REVIEW-06 Befund 4): Fehler-Fallback maskiert den KI-Text ──
+{
+  const made = [];
+  const sb3 = { console: { error() {} }, showToast() {},
+    showMorningTearsheet() { throw new Error('Testfehler'); },
+    document: { createElement: () => { const el = { style: {} }; made.push(el); return el; }, body: { appendChild() {}, style: {} } } };
+  vm.createContext(sb3);
+  vm.runInContext(['_escHtml112', '_briefingMissingText', '_applyMorningResults'].map(f => grabOpt(f)).join('\n'), sb3);
+  sb3._applyMorningResults({ kiBriefing: '<img src=x onerror="alert(1)">Lage' });
+  const fb = made[0] && made[0].innerHTML || '';
+  ok(fb.indexOf('<img') < 0 && fb.indexOf('&lt;img src=x') > 0, 'E14 Fallback-Modal maskiert KI-Text');
+}
+// ── E15 (REVIEW-06 Befund 2): Sektor-RS im eigenen Prompt, null nie als 0 ──
+{
+  const sb4 = {}; vm.createContext(sb4); vm.runInContext(grabOpt('_sektorPromptTxt'), sb4);
+  const t = sb4._sektorPromptTxt ? sb4._sektorPromptTxt([{ sym: 'XLK', rs5d: null, rs1d: 0.5 }, { sym: 'XLF', rs5d: 0, rs1d: null }, { sym: 'XLE', rs5d: -1.26, rs1d: -0.4 }]) : '';
+  ok(t === 'XLKn/v↑ | XLF+0.0% | XLE-1.3%↓', 'E15 Sektor-RS: fehlender Wert n/v, echte 0 bleibt 0 (' + t + ')');
 }
 
 console.log('RESULT ' + results.join(','));
