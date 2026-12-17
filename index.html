@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261211-v519.2">          
+<meta name="version" content="20261213-v520">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,32 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v520: uiq-tracker #110 Schritt 3-C (13.12.2026), Konzept 04 (Abnahme Axel 12.12.2026):
+           Morning-Tearsheet aus EINEM Datenstand. Quelle nur der Server-Snapshot
+           daily_market_snapshot (ab Aggregator v5.51.0 mit Block "tearsheet"); Uebergabe als
+           results.serverSnapshot mit Status ok/unreadable/skipped/none. Vertrag K/G alles oder
+           nichts (_tsContractCore), Block T je Zeile (_tsBlock, Nebenhinweis "Teilwerte fehlen").
+           Ohne gueltigen Stand keine Ampeln, Live-Werte als "Live (Client)" gekennzeichnet; eigenes
+           KI-Briefing ohne Strategie-Abschnitte (ko-prompts.js v2.56.2, Option noStrategies, Pin
+           @b2b2a17). Ampeln laut Server-Regelwerk; entfallen: Dark Pool, QQQ Markov, dataQuality,
+           Shiller CAPE, TSI (ersetzt durch MCM-Treasury-Stress vom Server), DIX-/GEX-Z. Kopf mit
+           Referenztag, Handelstag und Erzeugungszeit; Modal, Druck, JSON und Kurzfassung aus einer
+           rekursiv eingefrorenen Projektion. DIX-Bezeichnung "Proxy: FINRA Off-Exchange-Short-
+           Volume-Quote", Quelle finra_regsho_csv, SqueezeMetrics-DIX nie mit dixSource *_fallback.
+           Tests: tests/tearsheet-110.test.js.
+           Nachtrag nach REVIEW-06 (13.12.2026): T-Vertrag mit Wertebereichen je Feld (PCR > 0,
+           Prozente 0-100, Zaehler ganzzahlig >= 0) und fehlenden Pflichtfeldern als Teilfehler;
+           Sektor-RS im eigenen Prompt ohne null->0; PCR mit Stand; FINRA-Kennung finra_regshodaily
+           auch im Tearsheet; Dark-Pool-Box als "DIX-Proxy" mit Quelle und Stand; Herkunftszeile
+           der Faktoren; Fehler-Fallback des Tearsheets maskiert den KI-Text (XSS); gespeicherter
+           Fehl-/Hinweiszustand laesst sich wieder oeffnen (_cachedBriefingOpenable); Startseiten-
+           Vorschau maskiert KI-Text und Fehlertext vor dem Markdown (_homeBriefingHtml) und liest den
+           Cache unter demselben Schluessel wie beim Schreiben. Nach REVIEW-07: ein Cache-Schluessel
+           fuer alle Stellen nach lokalem Kalendertag (_morningCacheKey); sectorRS {} und fehlende
+           Sektor-Schluessel als Teilfehler; Dark-Pool-Box nur bei DIX-Proxy 0-100; ko-home.js-Pin
+           749e790 -> ff0c243 (v1.0.2, gleicher Schluessel).
+           Nach REVIEW-11: keine automatische Uebernahme alter UTC-Eintraege (bewusst entfernt;
+           Einschraenkung im Kommentar bei _morningCacheKey). Tests E3/E5/E14-E20.
      v519.2: uiq-tracker #112 (11.12.2026), Morning Briefing Cache-First: Ab Aggregator
            v5.50.0 ist KV daily_market_snapshot der kanonische Stand eines Handelstags
            (briefingMeta.referenceDay/role) und wird von spaeteren Laeufen nicht mehr
@@ -2859,8 +2885,8 @@ background:var(--bg3);color:var(--text2)">↓ Bear</button>
       </div>
     </div>
     <div id="dp-finra-dix-box" style="display:none;font-size:12px;padding:8px 10px;margin-top:.5rem;border-radius:6px;background:rgba(34,197,94,0.08);border-left:3px solid var(--green)">
-      <b style="color:var(--green)">✓ Echter DIX (ETF-Korb)</b> — <span id="dp-finra-dix-val" style="font-weight:600">—</span>
-      <span style="color:var(--text3);font-size:10px;display:block;margin-top:2px">FINRA regShoDaily · SPY/QQQ/IWM/DIA · strukturell höher als klassischer S&amp;P-500-DIX, nicht 1:1 vergleichbar</span>
+      <b style="color:var(--green)">DIX-Proxy (ETF-Korb)</b> — <span id="dp-finra-dix-val" style="font-weight:600">—</span>
+      <span style="color:var(--text3);font-size:10px;display:block;margin-top:2px">Proxy: FINRA Off-Exchange-Short-Volume-Quote · SPY/QQQ/IWM/DIA · strukturell höher als klassischer S&amp;P-500-DIX, nicht 1:1 vergleichbar</span>
     </div>
     <div id="dp-dix-info" style="font-size:11px;color:var(--text3);margin-top:.5rem;line-height:1.5;padding:6px 8px;background:var(--bg3);border-radius:6px">
       <b>⚠ Volumen-Heuristik</b> (kein echter DIX/GEX) — Formel aus SPY-Volumen/OBV, bewusst auf plausiblen Wertebereich skaliert, aber ohne echte Dark-Pool- oder Optionsketten-Datenbasis. Nur zur groben Orientierung, nicht für die KI-basierte Markt-Einschätzung verwendet.<br>
@@ -7224,9 +7250,32 @@ function renderUserChangelog() {
  *   Wert aendert — sonst wirkt ein Klick wie "nichts passiert" (Axel-
  *   Feedback 15.07.2026: Reaktion nur nach Panel-Wechsel wahrgenommen).
  */
+// Cache-Schluessel des Morning Briefings (v520, REVIEW-07): lokaler Kalendertag des Geraets.
+// Alle fuenf Stellen (Schreiben in runMorningBriefing, Startseite, Wiederoeffnen, Status-Kacheln,
+// Strategie-Hinweis) verwenden diesen einen Schluessel. Vorher schrieb runMorningBriefing unter dem
+// UTC-Datum, die Startseite las unter dem Ortsdatum; mit UTC allein haette ein Lauf zwischen 0 und
+// 1 Uhr MEZ den Vortagsschluessel erhalten, waehrend die Startseite "Heute" anzeigt.
+// Der Schluessel ist nur der Ablageort fuer "heutiges Briefing"; der fachliche Referenztag des
+// Datenstands (briefingReferenceDayUTC) ist davon unabhaengig und steht im Tearsheet-Kopf.
+function _morningCacheKey(now) {
+  var d = now || new Date();
+  var m = d.getMonth() + 1, day = d.getDate();
+  return 'morning_briefing_' + d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (day < 10 ? '0' : '') + day;
+}
+
+// Kein automatischer Uebergang alter UTC-Eintraege (v520, Entscheidung nach REVIEW-11): Bis v520
+// schrieb runMorningBriefing unter dem UTC-Datum. Ein am Tag des Updates in der Zeitspanne, in der
+// lokales und UTC-Datum auseinanderfallen (Europe/Berlin: 00:00 bis vor 01:00 Uhr MEZ, 00:00 bis vor
+// 02:00 Uhr MESZ), gespeicherter Eintrag wird unter dem neuen Schluessel nicht gefunden. Er bleibt im
+// Speicher unveraendert stehen. Folge: Der naechste manuell gestartete Lauf rechnet ohne die
+// Rueckfrage vor dem Ueberschreiben (die nur einen gespeicherten kiBriefing-Text erkennt; nach einem
+// gespeicherten KI-Fehlzustand gilt das wie bisher auch sonst). Beim blossen Oeffnen der Startseite
+// wird nicht gerechnet. Eine Uebernahme-Logik wurde in REVIEW-08 bis REVIEW-11 geprueft und wegen
+// ihrer Randfaelle bewusst wieder entfernt (uiq-tracker #110).
+
 function _refreshHomeStatusTiles(manual) {
   var today    = new Date().toISOString().slice(0, 10);
-  var cacheKey = 'morning_briefing_' + today;
+  var cacheKey = _morningCacheKey();
   var cached;
   try { cached = JSON.parse(localStorage.getItem(cacheKey)); } catch(e) { cached = null; }
   var ctx = cached && cached.marketContext;
@@ -7277,12 +7326,32 @@ function _refreshHomeStatusTiles(manual) {
   }
 }
 
+function _cachedBriefingOpenable(cached) {
+  return !!(cached && typeof cached === 'object'
+    && (cached.kiBriefing || cached.kiBriefingFailed || cached.kiBriefingNotice || cached.serverSnapshot));
+}
+
+// Startseiten-Vorschau des gespeicherten Briefings (v520): Text zuerst maskieren, dann Basis-Markdown.
+// Vorher wurde der KI-Text unmaskiert per innerHTML eingesetzt (gleiche Klasse wie REVIEW-06 Befund 4).
+function _homeBriefEsc(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function _homeBriefingHtml(text) {
+  return _homeBriefEsc(text || '')
+    .replace(/^## (.+)$/gm, '<div style="font-weight:700;margin-top:.6rem;color:var(--text)">$1</div>')
+    .replace(/^### (.+)$/gm, '<div style="font-weight:600;margin-top:.4rem;color:var(--text2)">$1</div>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>');
+}
+
 function openCachedBriefing() {
   var today    = new Date().toISOString().slice(0, 10);
-  var cacheKey = 'morning_briefing_' + today;
+  var cacheKey = _morningCacheKey();
   try {
     var cached = JSON.parse(localStorage.getItem(cacheKey));
-    if (cached && cached.kiBriefing) {
+    // v520 (REVIEW-06 Befund 3.6): auch ein gespeicherter Fehl- oder Hinweiszustand ist ein
+    // Zustand, der sich wieder oeffnen laesst (Tearsheet zeigt dann die Meldung, keinen Text).
+    if (_cachedBriefingOpenable(cached)) {
       // v378-FIX: _lastMseResult muss MCM-Downgrades enthalten bevor Tearsheet öffnet.
       // Falls MCM noch nicht gelaufen (_context fehlt), kurz warten und dann öffnen.
       // Max. 3s Wartezeit, danach Öffnung mit verfügbarem Stand (fail-open).
@@ -7350,9 +7419,9 @@ function renderHomeLanding() {
   renderUserChangelog();
 
   // Letztes Morning Briefing aus localStorage laden
-  var today = new Date().toLocaleDateString('de-DE',
-    {day:'2-digit',month:'2-digit',year:'numeric'}).split('.').reverse().join('-');
-  var cacheKey = 'morning_briefing_' + today;
+  // v520 (REVIEW-07): ein gemeinsamer Schluessel fuer Schreiben und Lesen, siehe _morningCacheKey().
+  var today = new Date().toISOString().slice(0, 10);
+  var cacheKey = _morningCacheKey();
   var cached = null;
   try { cached = JSON.parse(localStorage.getItem(cacheKey)); } catch(e) {}
 
@@ -7362,12 +7431,7 @@ function renderHomeLanding() {
   if (cached && cached.kiBriefing) {
     if (txtEl) {
       // Vollständigen Text mit Basis-Markdown anzeigen
-      var formatted = (cached.kiBriefing||'')
-        .replace(/^## (.+)$/gm,'<div style="font-weight:700;margin-top:.6rem;color:var(--text)">$1</div>')
-        .replace(/^### (.+)$/gm,'<div style="font-weight:600;margin-top:.4rem;color:var(--text2)">$1</div>')
-        .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
-        .replace(/\n/g,'<br>');
-      txtEl.innerHTML = formatted;
+      txtEl.innerHTML = _homeBriefingHtml(cached.kiBriefing);
       txtEl.style.color = 'var(--text2)';
       var rb=document.getElementById('home-refresh-btn');
       if(rb) rb.style.display='block';
@@ -7377,8 +7441,8 @@ function renderHomeLanding() {
     // v291: Letzter Versuch ist fehlgeschlagen — klar als Fehler kennzeichnen,
     // nicht als "erfolgreiches Briefing" tarnen (war der eigentliche Bug).
     if (txtEl) {
-      txtEl.innerHTML = '<span style="color:var(--red)">⚠ Letzter Versuch (' + (cached.time||'—') + ' Uhr) fehlgeschlagen</span><br>'
-        + '<span style="color:var(--text3);font-size:11px">' + (cached.kiError || 'Unbekannter Fehler') + '</span>';
+      txtEl.innerHTML = '<span style="color:var(--red)">⚠ Letzter Versuch (' + _homeBriefEsc(cached.time||'—') + ' Uhr) fehlgeschlagen</span><br>'
+        + '<span style="color:var(--text3);font-size:11px">' + _homeBriefEsc(cached.kiError || 'Unbekannter Fehler') + '</span>';
       txtEl.style.color = 'var(--text2)';
     }
     if (timeEl) timeEl.textContent = '⚠ Letzter Versuch fehlgeschlagen (' + (cached.time||'—') + ' Uhr) — Neu versuchen';
@@ -21203,6 +21267,16 @@ function _briefingMissingText(r) {
   if (r.kiBriefingFailed) return 'Eigener KI-Aufruf fehlgeschlagen: ' + (r.kiError || 'unbekannter Fehler');
   return r.kiBriefingNotice || null;
 }
+// Sektor-RS-Zeile fuer den eigenen Prompt (v520, REVIEW-06 Befund 2): null nie als 0.
+// Fehlender 5T-Wert -> "n/v"; Pfeil nur bei gueltigem 1T-Wert.
+function _sektorPromptTxt(data) {
+  return (data || []).slice(0, 8).map(function (r) {
+    var p = r.rs5d, d = r.rs1d;
+    var pTxt = (typeof p === 'number' && isFinite(p)) ? ((p >= 0 ? '+' : '') + p.toFixed(1) + '%') : 'n/v';
+    var dTxt = (typeof d === 'number' && isFinite(d)) ? (d >= 0.3 ? '↑' : d <= -0.3 ? '↓' : '→') : '';
+    return r.sym + pTxt + dTxt;
+  }).join(' | ');
+}
 function _escHtml112(t) {
   return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -24167,7 +24241,8 @@ function getMorningBriefingPrompt(messwerteLines, mseRegime, regime, vixZone, re
   });
   var _eic = (_expertModeActive && _eicUnlocked);
   if (typeof KoPrompts !== 'undefined' && KoPrompts.getMorningPrompt) {
-    return KoPrompts.getMorningPrompt(messwerteLines, _eic, _dixReal);
+    // v520 (#110): eigenes Briefing nur ohne Server-Stand -> ohne Strategie-Abschnitte
+    return KoPrompts.getMorningPrompt(messwerteLines, _eic, _dixReal, { noStrategies: true });
   }
   // Fallback (sollte nicht vorkommen — KoPrompts nicht geladen)
   return 'MESSWERTE:\n' + messwerteLines.join('\n') + '\n\nAnalysiere den Marktkontext sachlich auf Deutsch.';
@@ -24184,7 +24259,7 @@ async function runMorningBriefing(forceRefresh) {
   if (_morningRunning) return;
 
   var today    = new Date().toISOString().slice(0, 10);
-  var cacheKey = 'morning_briefing_' + today;
+  var cacheKey = _morningCacheKey();
   var cacheEl  = document.getElementById('morning-cache-info');
 
   // BUGFIX (15.07.2026, Phase 0.5 Arbeitspaket B): "Neuberechnung nur mit
@@ -24388,33 +24463,51 @@ async function runMorningBriefing(forceRefresh) {
     // Cache-First: daily_market_snapshot aus KV laden (serverseitig generiert)
     // EIC-Override: forceRefresh=true überspringt KV-Cache — nur für EIC-User
     var _eicForce = forceRefresh && (typeof _expertModeActive !== 'undefined') && _expertModeActive && _eicUnlocked;
+    // v520 (#110, Schritt 3-C): Der ganze Snapshot wird an das Tearsheet uebergeben
+    // (results.serverSnapshot). Status: ok | unreadable | skipped | none. Ein Snapshot gilt nur,
+    // wenn er zulaessig (_briefingCacheUsable) UND vertragsgemaess (_tsContractCore, K/G) ist.
+    results.serverSnapshot       = null;
+    results.serverSnapshotStatus = 'none';
+    results.serverSnapshotReason = '';
     if (_eicForce) {
       console.log('[Morning] EIC-Refresh: KV-Cache übersprungen');
-    }
-    try {
-      var _snapResp = !_eicForce ? await fetch(
-        'https://ko-sync.ahildebrand.workers.dev/public/daily_market_snapshot',
-        { cache: 'no-store', headers: _publicKvAuthHeaders() }
-      ) : null;
-      if (_snapResp.ok) {
-        var _snapData = await _snapResp.json();
-        // v519.2 (#112, REVIEW-05): Hinweis fuer jeden Inhalt mit briefingMeta ohne gueltigen
-        // Stand — unabhaengig von ok/briefing/generated.
-        results.kiBriefingNotice = _briefingCacheNotice(_snapData, new Date());
-        if (_snapData.ok && _snapData.briefing && _snapData.generated) {
-          // v519.2 (#112): Gueltigkeit nach Referenz-Handelstag (briefingMeta), Altbestand
-          // weiter nach UTC-Kalenderdatum — s. _briefingCacheUsable().
-          if (_briefingCacheUsable(_snapData, new Date())) {
+      results.serverSnapshotStatus = 'skipped';
+    } else {
+      try {
+        var _snapResp = await fetch(
+          'https://ko-sync.ahildebrand.workers.dev/public/daily_market_snapshot',
+          { cache: 'no-store', headers: _publicKvAuthHeaders() }
+        );
+        if (!_snapResp.ok) {
+          results.serverSnapshotStatus = 'unreadable';
+          results.serverSnapshotReason = 'HTTP ' + _snapResp.status;
+        } else {
+          var _snapData = await _snapResp.json();   // ungueltiges/leeres JSON -> catch
+          if (!_snapData || typeof _snapData !== 'object') throw new Error('leere Antwort');
+          // v519.2 (#112, REVIEW-05): Hinweis fuer jeden Inhalt mit briefingMeta ohne gueltigen Stand.
+          results.kiBriefingNotice = _briefingCacheNotice(_snapData, new Date());
+          results.serverSnapshotStatus = 'ok';
+          var _now520 = new Date();
+          var _core = _tsContractCore(_snapData, _now520);
+          if (_briefingCacheUsable(_snapData, _now520) && _core.ok) {
+            results.serverSnapshot   = _snapData;
             results.kiBriefing       = _snapData.briefing;
+            results.kiBriefingOrigin = 'server';
             results.kiBriefingFailed = false;
             _snapshotUsed = true;
             _snapshotTs   = _snapData.generated;
             console.log('[Morning] Briefing aus KV-Cache geladen (' + _snapData.generated + ')');
+          } else {
+            // fuer die Fehlermeldung im Tearsheet aufbewahren, aber nicht als Datenstand
+            results.serverSnapshot = _core.ok ? null : _snapData;
+            if (!_core.ok) console.warn('[Morning] Server-Stand unvollständig:', _core.reason);
           }
         }
+      } catch(_snapErr) {
+        results.serverSnapshotStatus = 'unreadable';
+        results.serverSnapshotReason = _snapErr && _snapErr.message ? _snapErr.message : 'Fehler';
+        console.warn('[Morning] Snapshot-Cache nicht erreichbar:', results.serverSnapshotReason);
       }
-    } catch(_snapErr) {
-      console.warn('[Morning] Snapshot-Cache nicht erreichbar:', _snapErr.message);
     }
 
     // Fallback: eigener Anthropic-Call (nur wenn kein frischer Cache)
@@ -24459,9 +24552,7 @@ async function runMorningBriefing(forceRefresh) {
       // sektorTxt aus _sektorData (kompakter Text für KI-Prompt)
       var sektorTxt = '—';
       if (window._sektorData && _sektorData.length) {
-        sektorTxt = _sektorData.slice(0,8).map(function(r){
-          var p=r.rs5d||0; return r.sym+(p>=0?'+':'')+p.toFixed(1)+'%'+(r.rs1d>=0.3?'↑':r.rs1d<=-0.3?'↓':'→');
-        }).join(' | ');
+        sektorTxt = _sektorPromptTxt(_sektorData);
       } else { sektorTxt = sektorRsTxt; }
 
       // Nur vorhandene Werte in den Prompt aufnehmen
@@ -24480,17 +24571,8 @@ async function runMorningBriefing(forceRefresh) {
       if (_marketCtx && typeof contextToPromptLines === 'function') {
         contextToPromptLines(_marketCtx).forEach(function(l){ messwerteLines.push(l); });
         messwerteLines.push('');
-        // Ampel-Ergebnis der KI mitteilen — sie soll es ERKLÄREN, nicht widersprechen
-        if (results.strategyGates && results.strategyGates._context) {
-          var _dg = results.strategyGates._context.downgrades;
-          messwerteLines.push('--- STRATEGIE-AMPEL (bereits berechnet, regelbasiert) ---');
-          messwerteLines.push(_dg.length
-            ? 'Context-Downgrades: ' + _dg.map(function(d){ return d.strategy + ' ' + d.from + '→' + d.to + ' (' + d.reason + ')'; }).join(' · ')
-            : 'Keine Context-Downgrades — Regime-Basis-Gates gelten unverändert.');
-          messwerteLines.push('AUFGABE: Deine Markteinschätzung muss konsistent mit diesen Gates sein. Erkläre die Datenlage, die zu ihnen führt.');
-          messwerteLines.push('');
-        }
-
+        // v520 (#110, Konzept 04 §5 Nr. 1): Dieser Pfad laeuft nur ohne gueltigen Server-Stand.
+        // Dann keine Strategie-Ampeln im Prompt (auch nicht die Client-Gates, B14).
         // ── DCE: Decision Confidence Engine (August 2026) ─────────────────
         // v515 (ADR-1, Entscheidung Axel 30.09.2026): interner DCE-Block (Confidence/Ampel/Position-Sizing/
         // Richtung/Warnungen) NUR als interner Owner-Kontext: ausschliesslich aus dem ueber GET /owner/dce
@@ -24622,19 +24704,21 @@ async function runMorningBriefing(forceRefresh) {
         // 4) DIX/GEX — explizit als Proxy/fehlend markieren (Halluzinations-Schutz)
         var _dg = _mkt.dixGex || {};
         if (_dg.source === 'squeezemetrics' && _dg.gex != null) {
-          messwerteLines.push('GEX (SPY-Markt-Level, SqueezeMetrics — ECHTE Daten): ' + _dg.gex + ' Mrd');
+          messwerteLines.push('GEX (SPY-Markt-Level, SqueezeMetrics' + (_dg.date ? ', Stand ' + _dg.date : '') + '): ' + _dg.gex + ' Mrd');
         } else if (_dg.source === 'flashalpha_free' && _dg.gex != null) {
           messwerteLines.push('GEX (' + (_dg.ticker||'AAPL') + ', Free-Tier-Proxy — NICHT Markt-Level SPY/QQQ): ' + _dg.gex + ' Mrd, Gamma-Flip ' + (_dg.gamma_flip||'n/v'));
         } else {
           messwerteLines.push('GEX (SPY/QQQ Markt-Level): n/v — keine Interpretation zulässig');
         }
-        if (_dg.dix != null && _dg.source === 'squeezemetrics') {
-          messwerteLines.push('DIX (S&P-500-Basis, SqueezeMetrics — ECHTE Daten, klassische Methodik): ' + _dg.dix + '%');
+        // v520 (#110): ein FINRA-Ersatzwert in "dix" ist am Suffix _fallback in dixSource erkennbar
+        if (_dg.dix != null && _dg.source === 'squeezemetrics' && !/_fallback$/.test(String(_dg.dixSource || ''))) {
+          messwerteLines.push('DIX (S&P-500-Basis, SqueezeMetrics, klassische Methodik' + (_dg.date ? ', Stand ' + _dg.date : '') + '): ' + _dg.dix + '%');
         } else {
           messwerteLines.push('DIX (S&P-500-Basis): n/v — keine Interpretation zulässig');
         }
-        if (_dg.dixEtfBasket != null && _dg.dixEtfBasketSource === 'finra_regshodaily') {
-          messwerteLines.push('DIX (ETF-Korb SPY/QQQ/IWM/DIA, FINRA regShoDaily — ECHTE Daten): ' + _dg.dixEtfBasket + '% — WICHTIG: strukturell höher als der SqueezeMetrics-DIX (S&P-500-Basis) oben, da diese 4 ETFs überdurchschnittlichen Dark-Pool-Anteil haben. Nicht 1:1 mit dem S&P-500-DIX gleichsetzen, im Text als "DIX (ETF-Korb)" bezeichnen.');
+        // v520 (#110): Quelle seit Aggregator v5.49.0 'finra_regsho_csv' (alte Kennung bleibt lesbar)
+        if (_dg.dixEtfBasket != null && (_dg.dixEtfBasketSource === 'finra_regsho_csv' || _dg.dixEtfBasketSource === 'finra_regshodaily')) {
+          messwerteLines.push('DIX (ETF-Korb, Proxy: FINRA Off-Exchange-Short-Volume-Quote SPY/QQQ/IWM/DIA' + (_dg.dixEtfBasketDate ? ', Stand ' + _dg.dixEtfBasketDate : '') + '): ' + _dg.dixEtfBasket + '% — WICHTIG: strukturell höher als der SqueezeMetrics-DIX (S&P-500-Basis) oben, da diese 4 ETFs überdurchschnittlichen Dark-Pool-Anteil haben. Nicht 1:1 mit dem S&P-500-DIX gleichsetzen, im Text als "DIX (ETF-Korb)" bezeichnen.');
         } else {
           messwerteLines.push('DIX (ETF-Korb): n/v — kein freier Datenfeed verfügbar. NIEMALS einen Wert nennen oder schätzen.');
         }
@@ -24737,6 +24821,7 @@ async function runMorningBriefing(forceRefresh) {
       try {
         var _mbExpert = typeof _expertModeActive !== 'undefined' && _expertModeActive && typeof _eicUnlocked !== 'undefined' && _eicUnlocked;
         results.kiBriefing = await koAiCall('morning', prompt, _mbExpert);
+        results.kiBriefingOrigin = 'client';
         results.kiBriefingFailed = false;
       } catch(e) {
         console.warn('[Morning] KI-Fehler:', e.message);
@@ -24855,7 +24940,7 @@ function _applyMorningResults(results) {
     fb.innerHTML = '<div style="background:var(--bg2);border-radius:12px;padding:1.5rem;max-width:500px;width:100%">'
       + '<div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:1rem">Morning Briefing Zusammenfassung</div>'
       + '<pre style="font-size:11px;color:var(--text);white-space:pre-wrap;line-height:1.6">'
-      + (results.kiBriefing || _escHtml112(_briefingMissingText(results) || 'Keine Markt-Einschätzung verfügbar')) + '</pre>'
+      + _escHtml112(results.kiBriefing || _briefingMissingText(results) || 'Keine Markt-Einschätzung verfügbar') + '</pre>'
       + '<button onclick="closeTearsheet()" style="margin-top:1rem;padding:6px 16px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;font-size:12px">Schließen</button>'
       + '</div>';
     document.body.appendChild(fb);
@@ -25053,8 +25138,12 @@ async function generateSimpleTearsheet() {
   var txt = document.getElementById('ts-simple-text');
   var orig = document.getElementById('ts-ki-text');
   if (!btn || !box || !txt || !orig) return;
-  var originalText = orig.textContent || orig.innerText || '';
+  // v520 (#110): Text und Herkunft aus der eingefrorenen Projektion, nicht aus dem DOM
+  var _proj = window._lastTearsheetData;
+  var originalText = (_proj && _proj.ki && _proj.ki.text) || '';
   if (!originalText || originalText.length < 20) return;
+  var _orig = document.getElementById('ts-simple-origin');
+  if (_orig) _orig.textContent = 'KURZ UND BÜNDIG · KI-UMFORMULIERUNG · Grundlage: ' + _proj.ki.heading;
   btn.disabled = true;
   btn.innerHTML = '<i class="ti ti-loader" style="animation:spin 1s linear infinite;display:inline-block"></i> Läuft…';
   box.style.display = 'block';
@@ -25075,289 +25164,382 @@ async function generateSimpleTearsheet() {
   btn.innerHTML = '<i class="ti ti-text-size"></i> Neu laden';
 }
 
+// ── v520 (#110, Schritt 3-C): Morning-Tearsheet aus EINEM Datenstand ──────────
+// Konzept 04 (Abnahme Axel 12.12.2026). Grundsaetze:
+//  - Quelle ist nur der Server-Snapshot daily_market_snapshot (ab v5.51.0 mit Block "tearsheet").
+//  - Vertrag in drei Stufen: K (Kern) und G (Gates/Faktoren) alles oder nichts; T (Block) je Zeile.
+//  - Ohne gueltigen Snapshot: keine Ampeln; Live-Werte nur als "Live (Client)" gekennzeichnet.
+//  - Darstellung statt Bewertung: keine eigene Ampel-/Empfehlungsebene im Client (REVIEW 13.12.).
+//  - Fehlende Werte erscheinen als "—", nie als 0 oder neutraler Zustand.
+//  - Modal, Druck, JSON und Kurzfassung lesen eine rekursiv eingefrorene Projektion.
+var TS_REGIMES = ['BULL_QUIET', 'BULL_FRAGILE', 'STRESS_UNSTABLE', 'POST_PANIC_REVERSION', 'NEUTRAL'];
+var TS_GATE_VALUES = ['green', 'amber', 'red'];
+var TS_MAX_FUTURE_MS = 10 * 60 * 1000;      // generated hoechstens 10 Min. in der Zukunft
+var TS_MAX_AGE_DAYS = 4;                     // Lauf hoechstens 4 Kalendertage nach dem Handelstag
+// Feldschema des Blocks "tearsheet" (Server: _TEARSHEET_FIELDS, market_aggregator.py v5.51.0)
+// Typen (Konzept 04 §3, T-Vertrag): num = endliche Zahl; pos = endliche Zahl > 0; pct = 0..100;
+// int0 = ganze Zahl >= 0; str; bool. Nachgestelltes '?' = optionales Feld: null ist dort zulaessig
+// (z. B. dixSource, nur im Fallback gesetzt). Bei Pflichtfeldern loest null/undefined den
+// Nebenhinweis "Teilwerte fehlen im Server-Stand" aus (REVIEW-06 Befund 1).
+var TS_BLOCK_SCHEMA = {
+  vixTerm: { vix: 'pos', vix3m: 'pos', ratio_3m_spot: 'pos', structure: 'str', signal: 'str' },
+  pcr: { pcr: 'pos', source: 'str', proxy: 'bool', signal: 'str', date: 'str' },
+  dixGex: { dix: 'pct', gex: 'num', date: 'str', source: 'str', dixSource: 'str?', proxy: 'bool',
+            dixEtfBasket: 'pct', dixEtfBasketDate: 'str', dixEtfBasketSource: 'str', dixEtfBasketSize: 'int0' },
+  iosMarket: { iosMarketScore: 'pct', iosMarketRating: 'str', iosMarketDecision: 'str', iosMarketMode: 'str',
+               iosMarketTrend: 'num', iosMarketBreadth: 'num', iosMarketRisk: 'num',
+               iosMarketMom: 'num', iosMarketRotation: 'num' },
+  distributionDays: { dd_spy: 'int0', dd_qqq: 'int0', dd_max: 'int0', dd_score: 'int0', dd_alert: 'bool',
+                      dd_severity: 'str', dd_lookback: 'int0' }
+};
+// Sektor-RS: je Sektor Zahlen oder null (Konzept 04 §3 ausdruecklich), daher alle optional
+var TS_SECTOR_SCHEMA = { rs5: 'num?', rs20: 'num?', rs60: 'num?', trend: 'str?' };
+// Faktor-Zeilen aus marketContext.factors (Server) bzw. im Live-Fall aus dem Client-Kontext
+var TS_FACTOR_ROWS = [
+  ['vix', 'VIX', ''], ['vvix', 'VVIX', 'label'], ['skew', 'SKEW', 'label'],
+  ['fear_greed', 'Fear & Greed', ''], ['treasury_stress', 'Treasury Stress (MCM, Server, ohne Auktionsdaten)', '/100'],
+  ['intermarket_score', 'Intermarket Risk', ''], ['ndx_breadth', 'NDX Breadth', '%'],
+  ['bull_indicator', 'Bull Indikator', '']
+];
+
+function _tsFinite(v) { return typeof v === 'number' && isFinite(v); }
+
+function _tsIsoDayOk(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  var d = new Date(s + 'T00:00:00Z');
+  return isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+function _tsIsoTsMs(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/.test(s)) return null;
+  if (!_tsIsoDayOk(s.slice(0, 10))) return null;
+  var hh = +s.slice(11, 13), mi = +s.slice(14, 16), ss = +s.slice(17, 19);
+  if (hh > 23 || mi > 59 || ss > 59) return null;
+  var t = Date.parse(s);
+  return isFinite(t) ? t : null;
+}
+
+// Stufe K + G. Rueckgabe {ok, reason}. Ein Verstoss -> Snapshot gilt als nicht vorhanden.
+function _tsContractCore(snap, now) {
+  if (!snap || typeof snap !== 'object') return { ok: false, reason: 'kein Objekt' };
+  if (snap.ok !== true) return { ok: false, reason: 'ok != true' };
+  if (typeof snap.briefing !== 'string' || !snap.briefing.trim()) return { ok: false, reason: 'briefing fehlt' };
+  var ltd = snap.last_trading_day;
+  if (!_tsIsoDayOk(ltd)) return { ok: false, reason: 'last_trading_day ungueltig' };
+  if (Object.prototype.hasOwnProperty.call(snap, 'briefingMeta')) {
+    var bm = snap.briefingMeta;
+    if (!bm || typeof bm !== 'object' || bm.referenceDay !== ltd)
+      return { ok: false, reason: 'last_trading_day != briefingMeta.referenceDay' };
+  }
+  var gen = _tsIsoTsMs(snap.generated);
+  if (gen === null) return { ok: false, reason: 'generated kein ISO-Zeitstempel mit Z' };
+  var nowMs = (now && typeof now.getTime === 'function' ? now : new Date()).getTime();
+  var ltdMs = Date.parse(ltd + 'T00:00:00Z');
+  if (gen > nowMs + TS_MAX_FUTURE_MS) return { ok: false, reason: 'generated in der Zukunft' };
+  if (gen < ltdMs) return { ok: false, reason: 'generated vor dem Handelstag' };
+  if (gen >= ltdMs + (TS_MAX_AGE_DAYS + 1) * 86400000) return { ok: false, reason: 'generated mehr als 4 Tage nach dem Handelstag' };
+  if (TS_REGIMES.indexOf(snap.regime) < 0) return { ok: false, reason: 'regime unbekannt' };
+  var g = snap.strategyGates;
+  if (!g || typeof g !== 'object') return { ok: false, reason: 'strategyGates fehlt' };
+  if (typeof g.action !== 'string' || !g.action.trim()) return { ok: false, reason: 'strategyGates.action fehlt' };
+  if (!Array.isArray(g.downgrades)) return { ok: false, reason: 'strategyGates.downgrades kein Array' };
+  var st = g.strategies;
+  if (!st || typeof st !== 'object' || Array.isArray(st) || !Object.keys(st).length)
+    return { ok: false, reason: 'strategyGates.strategies leer' };
+  for (var k in st) {
+    if (TS_GATE_VALUES.indexOf(st[k]) < 0) return { ok: false, reason: 'Ampelwert unbekannt: ' + k };
+  }
+  var mc = snap.marketContext;
+  var f = mc && mc.factors;
+  if (!f || typeof f !== 'object' || Array.isArray(f) || !Object.keys(f).length)
+    return { ok: false, reason: 'marketContext.factors leer' };
+  return { ok: true, reason: '' };
+}
+
+function _tsClean(v, type) {
+  var optional = typeof type === 'string' && type.charAt(type.length - 1) === '?';
+  var t = optional ? type.slice(0, -1) : type;
+  if (v === null || v === undefined) return { v: null, bad: !optional };
+  var ok;
+  if (t === 'num') ok = _tsFinite(v);
+  else if (t === 'pos') ok = _tsFinite(v) && v > 0;
+  else if (t === 'pct') ok = _tsFinite(v) && v >= 0 && v <= 100;
+  else if (t === 'int0') ok = _tsFinite(v) && v >= 0 && Math.floor(v) === v;
+  else if (t === 'str') ok = typeof v === 'string';
+  else if (t === 'bool') ok = typeof v === 'boolean';
+  else ok = false;
+  return ok ? { v: v, bad: false } : { v: null, bad: true };
+}
+
+// Stufe T: jedes Unterfeld einzeln. Rueckgabe {blocks, partial}; ungueltig/fehlend -> null.
+function _tsBlock(snap) {
+  var out = { blocks: {}, partial: false };
+  var t = snap && snap.tearsheet;
+  var usable = t && typeof t === 'object' && !Array.isArray(t) && !t._error;
+  if (!usable) out.partial = true;
+  Object.keys(TS_BLOCK_SCHEMA).forEach(function (name) {
+    var src = usable ? t[name] : null;
+    if (!src || typeof src !== 'object' || Array.isArray(src)) { out.blocks[name] = null; out.partial = true; return; }
+    var schema = TS_BLOCK_SCHEMA[name], row = {};
+    Object.keys(schema).forEach(function (f) {
+      var c = _tsClean(src[f], schema[f]);
+      if (c.bad) out.partial = true;
+      row[f] = c.v;
+    });
+    out.blocks[name] = row;
+  });
+  var srs = usable ? t.sectorRS : null;
+  if (!srs || typeof srs !== 'object' || Array.isArray(srs)) { out.blocks.sectorRS = null; out.partial = true; }
+  else {
+    var rows = [];
+    // REVIEW-07: leerer Block {} zaehlt wie "alle Unterfelder fehlen" (Konzept 04 §3)
+    if (Object.keys(srs).length === 0) out.partial = true;
+    Object.keys(srs).forEach(function (sym) {
+      var e = srs[sym];
+      if (!e || typeof e !== 'object' || Array.isArray(e)) { out.partial = true; return; }
+      var r = { sym: sym };
+      Object.keys(TS_SECTOR_SCHEMA).forEach(function (f) {
+        // Sektorwerte duerfen null sein (Konzept 04 §3), der Schluessel selbst muss vorhanden sein
+        // (der Server schreibt fehlende Quellwerte als null, nicht als fehlenden Schluessel).
+        if (!Object.prototype.hasOwnProperty.call(e, f)) out.partial = true;
+        var c = _tsClean(e[f], TS_SECTOR_SCHEMA[f]);
+        if (c.bad) out.partial = true;
+        r[f] = c.v;
+      });
+      rows.push(r);
+    });
+    rows.sort(function (a, b) { return (b.rs20 == null ? -1e9 : b.rs20) - (a.rs20 == null ? -1e9 : a.rs20); });
+    out.blocks.sectorRS = rows;
+  }
+  return out;
+}
+
+function _tsFactorRow(factors, id, label, mode) {
+  var f = factors && factors[id];
+  var raw = f ? f.value : null;
+  var value;
+  if (mode === 'label') {
+    // VVIX/SKEW: Rohwert und Z bzw. Perzentil stehen im Server-Label (seit v5.49.0); value allein waere B8
+    value = (f && typeof f.label === 'string' && f.label) ? f.label : null;
+  } else if (_tsFinite(raw)) value = String(raw) + (mode || '');
+  else if (typeof raw === 'string' && raw) value = raw;
+  else value = null;
+  return { id: id, label: label, value: value, signal: (f && typeof f.signal === 'string') ? f.signal : null };
+}
+
+function _tsDeepFreeze(o) {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) {
+    Object.freeze(o);
+    Object.keys(o).forEach(function (k) { _tsDeepFreeze(o[k]); });
+  }
+  return o;
+}
+
+// Projektion: Grundlage fuer Modal, Druck, JSON und Kurzfassung. Reine Funktion (kein DOM).
+// input: {snap, snapStatus:'ok'|'unreadable'|'skipped'|'none', snapReason, now, referenceDay,
+//         kiText, kiOrigin:'server'|'client', kiFailed, kiError, savedAt, liveFactors, labels}
+function _tsBuildProjection(input) {
+  var now = input.now && typeof input.now.getTime === 'function' ? input.now : new Date();
+  var snap = input.snap || null;
+  var status = input.snapStatus || 'none';
+  var core = snap ? _tsContractCore(snap, now) : { ok: false, reason: 'kein Snapshot' };
+  var usable = !!(snap && status === 'ok' && core.ok &&
+                  (typeof _briefingCacheUsable !== 'function' || _briefingCacheUsable(snap, now)));
+  var labels = input.labels || {};
+  var p = {
+    schema: 'tearsheet/1',
+    origin: usable ? 'server' : 'client-live',
+    referenceDay: input.referenceDay || null,
+    tradingDay: usable ? snap.last_trading_day : null,
+    generated: usable ? snap.generated : null,
+    role: usable && snap.briefingMeta ? (snap.briefingMeta.role || null) : null,
+    renderedAt: now.toISOString(),
+    datenstand: usable,
+    headline: null,
+    partialNotice: false,
+    regime: usable ? snap.regime : null,
+    gates: null,
+    factors: [],
+    blocks: null,
+    ki: null
+  };
+  if (usable) {
+    var g = snap.strategyGates;
+    p.gates = {
+      action: g.action,
+      note: 'Ampeln laut Server-Regelwerk (Track Record)',
+      strategies: Object.keys(g.strategies).map(function (k) {
+        if (!labels[k] && typeof console !== 'undefined') console.warn('[Tearsheet] unbekannte Strategie:', k);
+        return { key: k, label: labels[k] || k, color: g.strategies[k] };
+      }),
+      downgrades: g.downgrades.map(function (d) {
+        return { strategy: d && d.strategy, from: d && d.from, to: d && d.to, factor: d && d.factor };
+      })
+    };
+    p.factors = TS_FACTOR_ROWS.map(function (r) { return _tsFactorRow(snap.marketContext.factors, r[0], r[1], r[2]); });
+    var b = _tsBlock(snap);
+    p.blocks = b.blocks;
+    p.partialNotice = b.partial;
+  } else {
+    // Live (Client): nur Faktorzeilen, gekennzeichnet; keine Ampeln, keine Block-Zeilen
+    var lf = input.liveFactors || null;
+    p.factors = lf ? TS_FACTOR_ROWS.filter(function (r) { return r[0] !== 'treasury_stress'; })
+                       .map(function (r) { return _tsFactorRow(lf, r[0], r[1], r[2]); }) : [];
+  }
+  // Hauptmeldung (genau eine; Vorrang a > b > c > d, Konzept 04 §5 Nr. 3)
+  if (input.kiFailed) p.headline = { kind: 'ki_error', text: 'Eigenes KI-Briefing fehlgeschlagen' + (input.kiError ? ': ' + input.kiError : '') };
+  else if (status === 'unreadable') p.headline = { kind: 'unreadable', text: 'Server-Stand nicht abrufbar' + (input.snapReason ? ' (' + input.snapReason + ')' : '') };
+  else if (status === 'skipped') p.headline = { kind: 'skipped', text: 'Server-Stand übersprungen (EIC-Aktualisierung)' };
+  else if (snap && status === 'ok' && !core.ok) p.headline = { kind: 'incomplete', text: 'Server-Stand unvollständig (' + core.reason + ')' };
+  else if (!usable) p.headline = { kind: 'not_verified', text: 'Kein verifizierter Marktstand für den Referenztag' + (p.referenceDay ? ' ' + p.referenceDay : '') + ' – Server-Briefing nicht verfügbar.' };
+  // KI-Text mit Herkunft (unabhaengig vom generierten Text)
+  if (usable) {
+    p.ki = { origin: 'server', heading: 'Server-Briefing (Handelstag ' + snap.last_trading_day + ')', text: snap.briefing };
+  } else if (typeof input.kiText === 'string' && input.kiText && input.kiOrigin === 'client') {
+    var older = input.savedAt && input.savedAt.slice(0, 10) !== now.toISOString().slice(0, 10);
+    p.ki = { origin: 'client', heading: 'Eigenes Briefing (Client, kein Server-Stand)' +
+               (older ? ' – älterer eigener Stand vom ' + input.savedAt.slice(0, 10) : ''),
+             text: input.kiText };
+  }
+  return _tsDeepFreeze(p);
+}
+
+function _tsEsc(v) {   // auch fuer Attribute: zusaetzlich Anfuehrungszeichen maskieren
+  return _escHtml112(v == null ? '—' : String(v)).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// HTML nur aus der Projektion. Alle Werte maskiert.
+function _tsRenderHtml(p) {
+  function row(label, value) {
+    return '<tr><td style="padding:3px 8px;color:var(--text3);font-size:11px;white-space:nowrap">' + _tsEsc(label) + '</td>' +
+      '<td style="padding:3px 8px;font-weight:600;font-size:11px;color:var(--text)">' + _tsEsc(value) + '</td></tr>';
+  }
+  function sec(title, inner) {
+    return '<div style="padding:1rem 1.5rem;border-bottom:1px solid var(--border)">' +
+      '<div style="font-size:9px;color:var(--text3);letter-spacing:1.5px;margin-bottom:.5rem">' + _tsEsc(title) + '</div>' + inner + '</div>';
+  }
+  var cMap = { green: '🟢', amber: '🟡', red: '🔴' };
+  var head = p.datenstand
+    ? 'Datenstand · Referenztag ' + p.referenceDay + ' · Handelstag ' + p.tradingDay + ' · erzeugt ' + p.generated.replace('T', ' ').replace(/\.\d+Z$|Z$/, '') + ' UTC'
+    : 'Live (Client) · Referenztag ' + (p.referenceDay || '—');
+  var html = '<div id="tearsheet-modal" style="position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,0.88);backdrop-filter:blur(6px);overflow-y:auto;-webkit-overflow-scrolling:touch;padding:1rem 1rem 3rem">' +
+    '<div id="tearsheet-body" data-origin="' + _tsEsc(p.origin) + '" style="width:min(780px,100%);background:var(--bg);border-radius:16px;border:1px solid var(--border2);margin:0 auto;max-height:calc(100vh - 2rem);overflow-y:auto;-webkit-overflow-scrolling:touch">' +
+    '<div style="background:linear-gradient(135deg,var(--bg3),var(--bg));padding:1.25rem 1.5rem;border-bottom:1px solid var(--border2);display:flex;align-items:center;justify-content:space-between">' +
+      '<div><div style="font-size:10px;color:var(--text3);letter-spacing:2px;margin-bottom:3px">UNDERLYINGIQ · MORNING BRIEFING</div>' +
+      '<div id="ts-head" style="font-size:13px;font-weight:700;color:var(--text)">' + _tsEsc(head) + '</div>' +
+      '<div style="font-size:10px;color:var(--text3);margin-top:2px">angezeigt ' + _tsEsc(p.renderedAt.replace('T', ' ').slice(0, 16)) + ' UTC · Alle Angaben ohne Gewähr · §1 WpHG</div>' +
+      (p.headline ? '<div id="ts-headline" data-kind="' + _tsEsc(p.headline.kind) + '" style="margin-top:6px;font-size:11px;color:var(--yellow)">' + _tsEsc(p.headline.text) + '</div>' : '') +
+      (p.partialNotice ? '<div id="ts-partial" style="margin-top:4px;font-size:10px;color:var(--text3)">Teilwerte fehlen im Server-Stand</div>' : '') +
+      '</div>' +
+      '<div style="display:flex;gap:8px;align-items:center">' +
+        '<button onclick="printTearsheet()" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);font-size:11px;cursor:pointer"><i class="ti ti-printer"></i> PDF</button>' +
+        '<button onclick="saveTearsheetJSON()" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);font-size:11px;cursor:pointer"><i class="ti ti-download"></i> JSON</button>' +
+        '<button onclick="closeTearsheet()" style="background:none;border:none;color:var(--text3);font-size:22px;cursor:pointer;padding:4px;line-height:1">✕</button>' +
+      '</div></div>';
+  // Regime + Ampeln (nur mit Server-Stand)
+  if (p.gates) {
+    html += sec('MARKT-REGIME (SERVER)',
+      '<div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:.4rem">' + _tsEsc(p.regime) + '</div>' +
+      '<div id="ts-gates" style="display:flex;flex-wrap:wrap;gap:5px">' + p.gates.strategies.map(function (s) {
+        return '<span data-strategy="' + _tsEsc(s.key) + '" data-color="' + _tsEsc(s.color) + '" style="font-size:10px;padding:2px 7px;border-radius:10px;border:0.5px solid var(--border2)">' +
+          (cMap[s.color] || '') + ' ' + _tsEsc(s.label) + '</span>';
+      }).join(' ') + '</div>' +
+      '<div style="margin-top:.5rem;font-size:11px;color:var(--text2)">→ ' + _tsEsc(p.gates.action) + '</div>' +
+      '<div style="margin-top:.25rem;font-size:10px;color:var(--text3)">' + _tsEsc(p.gates.note) + '</div>');
+  }
+  // Faktoren
+  html += sec(p.datenstand ? 'MESSWERTE (SERVER-STAND)' : 'MESSWERTE · LIVE (CLIENT) · ' + p.renderedAt.slice(11, 16) + ' UTC',
+    '<table id="ts-factors" style="width:100%;border-collapse:collapse">' +
+    p.factors.map(function (f) { return row(f.label, f.value == null ? '—' : f.value + (f.signal ? ' [' + f.signal + ']' : '')); }).join('') +
+    '</table>' +
+    // Herkunft (REVIEW-06 Befund 3): Server-Faktoren tragen keinen eigenen Stichtag
+    (p.datenstand ? '<div id="ts-factors-origin" style="margin-top:.3rem;font-size:9px;color:var(--text3)">Stand: Server-Lauf vom ' +
+      _tsEsc(p.generated.replace('T', ' ').replace(/\.\d+Z$|Z$/, '')) + ' UTC; die Faktoren tragen keinen eigenen Stichtag.</div>' : ''));
+  // Block-Zeilen (nur Server-Stand)
+  if (p.blocks) {
+    var b = p.blocks, rows = '';
+    var vt = b.vixTerm;
+    rows += row('VIX-Termstruktur (VIX3M/VIX)', vt && vt.ratio_3m_spot != null ? vt.ratio_3m_spot + (vt.structure ? ' · ' + vt.structure : '') : null);
+    var pc = b.pcr;
+    rows += row('PCR', pc && pc.pcr != null ? pc.pcr + ' [' + (pc.source === 'vix_proxy' ? 'VIX-Proxy, Stand Server-Lauf' : pc.source === 'cboe' ? 'CBOE' : (pc.source || 'Quelle unbekannt')) + ']' + (pc.signal ? ' (' + pc.signal + ')' : '') +
+      (pc.source !== 'vix_proxy' ? ' · Stand ' + (_tsIsoDayOk(pc.date) ? pc.date : '—') : '') : null);
+    var dg = b.dixGex;
+    rows += row('DIX-Proxy (FINRA Off-Exchange-Short-Volume-Quote)', dg && dg.dixEtfBasket != null && (dg.dixEtfBasketSource === 'finra_regsho_csv' || dg.dixEtfBasketSource === 'finra_regshodaily')
+      ? dg.dixEtfBasket + ' % · Stand ' + (dg.dixEtfBasketDate || '—') : null);
+    var dixOk = dg && dg.source === 'squeezemetrics' && dg.dix != null && !(typeof dg.dixSource === 'string' && /_fallback$/.test(dg.dixSource));
+    rows += row('DIX (SqueezeMetrics)', dixOk ? dg.dix + ' % · Stand ' + (dg.date || '—') : null);
+    rows += row('GEX (SqueezeMetrics)', dg && dg.source === 'squeezemetrics' && dg.gex != null ? dg.gex + ' Mrd · Stand ' + (dg.date || '—') : null);
+    var io = b.iosMarket;
+    rows += row('IOS Market', io && io.iosMarketScore != null ? io.iosMarketScore + '/100' + (io.iosMarketRating ? ' · ' + io.iosMarketRating : '') : null);
+    rows += row('IOS Komponenten', io ? 'Trend ' + (io.iosMarketTrend == null ? '—' : io.iosMarketTrend) + ' · Breadth ' + (io.iosMarketBreadth == null ? '—' : io.iosMarketBreadth) +
+      ' · Risk ' + (io.iosMarketRisk == null ? '—' : io.iosMarketRisk) + ' · Mom ' + (io.iosMarketMom == null ? '—' : io.iosMarketMom) +
+      ' · Rotation ' + (io.iosMarketRotation == null ? '—' : io.iosMarketRotation) : null);
+    var dd = b.distributionDays;
+    rows += row('Distribution Days (25T)', dd && dd.dd_max != null ? 'max ' + dd.dd_max + (dd.dd_severity ? ' · ' + dd.dd_severity : '') : null);
+    html += sec('WEITERE WERTE (SERVER-STAND)', '<table id="ts-block" style="width:100%;border-collapse:collapse">' + rows + '</table>');
+    var sr = b.sectorRS;
+    html += sec('SEKTOR RELATIVE STÄRKE (5/20/60 TAGE)', sr && sr.length
+      ? '<table id="ts-sectors" style="width:100%;border-collapse:collapse">' + sr.slice(0, 10).map(function (r) {
+          return row(r.sym, [r.rs5, r.rs20, r.rs60].map(function (x) { return x == null ? '—' : x; }).join(' / ') + (r.trend ? ' · ' + r.trend : ''));
+        }).join('') + '</table>'
+      : '<div style="font-size:11px;color:var(--text3)">—</div>');
+  }
+  // KI-Text
+  html += sec('KI-MARKTANALYSE',
+    (p.ki ? '<div id="ts-ki-origin" data-origin="' + _tsEsc(p.ki.origin) + '" style="font-size:10px;color:var(--text3);margin-bottom:.4rem">' + _tsEsc(p.ki.heading) + '</div>' +
+      '<button id="ts-simple-btn" onclick="generateSimpleTearsheet()" style="font-size:10px;padding:3px 10px;border-radius:6px;border:0.5px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;margin-bottom:.4rem"><i class="ti ti-text-size"></i> Kurz und bündig</button>' : '') +
+    '<div id="ts-ki-text" style="font-size:12px;color:var(--text);line-height:1.8;white-space:pre-wrap;min-height:60px">' +
+      (p.ki ? _tsEsc(p.ki.text) : '<span style="color:var(--text3)">—</span>') + '</div>' +
+    '<div id="ts-simple-result" style="display:none;margin-top:.75rem;padding:.75rem;background:var(--bg3);border-radius:8px">' +
+      '<div id="ts-simple-origin" style="font-size:9px;color:var(--text3);letter-spacing:1px;margin-bottom:.4rem"></div>' +
+      '<div id="ts-simple-text" style="font-size:12px;color:var(--text);line-height:1.8;white-space:pre-wrap"></div></div>');
+  html += '<div style="padding:.75rem 1.5rem;display:flex;align-items:center;justify-content:space-between">' +
+    '<div style="font-size:10px;color:var(--text3)">UnderlyingIQ · Keine Anlageberatung gem. §1 WpHG · Nur für persönliche Nutzung</div>' +
+    '<button onclick="closeTearsheet()" style="font-size:11px;padding:5px 14px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer">Schließen</button>' +
+    '</div></div></div>';
+  return html;
+}
+
+function _tsInputFromResults(results, now) {
+  var labels = (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_LABELS) || {};
+  return {
+    snap: results.serverSnapshot || null,
+    snapStatus: results.serverSnapshotStatus || (results.serverSnapshot ? 'ok' : 'none'),
+    snapReason: results.serverSnapshotReason || '',
+    now: now,
+    referenceDay: (typeof briefingReferenceDayUTC === 'function') ? briefingReferenceDayUTC(now) : null,
+    kiText: results.kiBriefing || null,
+    kiOrigin: results.kiBriefingOrigin || null,
+    kiFailed: !!results.kiBriefingFailed,
+    kiError: results.kiError || '',
+    savedAt: results._savedAt || null,
+    liveFactors: results.marketContext && results.marketContext.factors ? results.marketContext.factors : null,
+    labels: labels
+  };
+}
+
 function showMorningTearsheet(results) {
   var existing = document.getElementById('tearsheet-modal');
   if (existing) existing.remove();
-
-  var now = new Date();
-  var kvMeta = _kvMasterData && _kvMasterData.meta ? _kvMasterData.meta : null;
-  var lastTradingDay = kvMeta ? (kvMeta.last_trading_day || null) : null;
-  var kvGenerated    = kvMeta ? (kvMeta.generated || null) : null;
-  var dow = now.getUTCDay(); // 0=So, 6=Sa
-  var isWeekendDay = (dow === 0 || dow === 6);
-
-  var dateStr, timeStr, staleBadge = '', dataQualityBadge = '';
-  // dataQuality-Badge (v400, 25.07.2026, Backlog #20): aus market_context des letzten Briefings
-  (function() {
-    var ctx = window._lastMseResult && window._lastMseResult._marketCtx ? window._lastMseResult._marketCtx : null;
-    if (!ctx || !ctx.dataQuality || ctx.dataQuality === 'full') return;
-    var dq = ctx.dataQuality;
-    var det = ctx._dataQualityDetail || {};
-    var col = dq === 'partial' ? '#f59e0b' : '#ef4444';
-    var bg  = dq === 'partial' ? 'rgba(245,158,11,0.15)' : 'rgba(239,68,68,0.15)';
-    var lbl = dq === 'partial' ? '⚠️ Teildaten' : '🔴 Minimaldaten';
-    var tip = 'Datenbasis: ' + (det.filled||'?') + '/' + (det.total||'?') + ' Kern-Indikatoren befüllt'
-              + (det.missing && det.missing.length ? ' · Fehlend: ' + det.missing.join(', ') : '');
-    dataQualityBadge = ' · <span title="' + tip + '" style="background:' + bg + ';color:' + col + ';padding:1px 6px;border-radius:4px;font-size:10px;cursor:help">' + lbl + '</span>';
-  })();
-  if (isWeekendDay && lastTradingDay) {
-    var ltdDate = new Date(lastTradingDay + 'T00:00:00');
-    dateStr = ltdDate.toLocaleDateString('de-DE', {weekday:'long', day:'2-digit', month:'long', year:'numeric'});
-    timeStr = 'Börsenschluss';
-    staleBadge = ' · <span style="background:rgba(251,191,36,0.15);color:var(--yellow);padding:1px 6px;border-radius:4px;font-size:10px">Handelsfrei · ' + now.toLocaleDateString('de-DE', {weekday:'long'}) + '</span>';
-  } else if (kvGenerated) {
-    var genDate = new Date(kvGenerated);
-    var ageH = Math.round((Date.now() - genDate.getTime()) / 3600000);
-    dateStr = now.toLocaleDateString('de-DE', {weekday:'long', day:'2-digit', month:'long', year:'numeric'});
-    timeStr = now.toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
-    if (ageH > 20) staleBadge = ' · <span style="background:rgba(251,191,36,0.15);color:var(--yellow);padding:1px 6px;border-radius:4px;font-size:10px">Daten ' + ageH + 'h alt</span>';
-  } else {
-    dateStr = now.toLocaleDateString('de-DE', {weekday:'long', day:'2-digit', month:'long', year:'numeric'});
-    timeStr = now.toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'});
-  }
-
-  // Regime-Daten
-  var regime  = (typeof KoMarketState !== 'undefined' && KoMarketState._lastRegime) ? KoMarketState._lastRegime : '—';
-  // BUGFIX v376/v383: _lastMseResult für MCM-Context-Downgrades (Farben/Strategien),
-  // aber label/action/color immer von KoMarketState.getStrategyGates() (zuverlässig).
-  var _baseGates = (regime !== '—' && typeof KoMarketState !== 'undefined')
-    ? KoMarketState.getStrategyGates(regime) : null;
-  var gates = _baseGates ? {
-    label:       _baseGates.label,
-    action:      _baseGates.action,
-    color:       _baseGates.color,
-    description: _baseGates.description,
-    strategies:  (window._lastMseResult && window._lastMseResult.strategies)
-                   ? window._lastMseResult.strategies
-                   : (_baseGates.strategies || null)
-  } : null;
-  var metrics = (typeof KoMarketState !== 'undefined') ? KoMarketState._lastMetrics : null;
-
-  // Dark Pool Daten
-  var dpData  = (typeof KoDarkPool !== 'undefined') ? KoDarkPool._cache : null;
-  var dpScore = (typeof KoDarkPool !== 'undefined' && dpData) ? KoDarkPool.score(dpData) : null;
-  var dpSig   = (typeof KoDarkPool !== 'undefined' && dpScore && dpData) ? KoDarkPool.interpret(dpScore, dpData) : null;
-
-  // Sektor RS
-  var sektorEl = document.getElementById('sektor-rs-content');
-  var sektorTxt = '—', sektorHTML = '';
-  if (window._sektorData && _sektorData.length) {
-    var _sd=_sektorData.slice(0,8),_max=Math.max.apply(null,_sd.map(function(r){return Math.abs(r.rs5d||0);})) ||1,_txtp=[];
-    sektorHTML='<table style="width:100%;border-collapse:collapse;font-size:11px">';
-    _sd.forEach(function(r){
-      var p=r.rs5d||0,c=p>=2?'#22c55e':p>=0?'#4f8ef7':p>=-2?'#f0a93a':'#ef4444';
-      var bw=Math.min(Math.abs(p)/_max*60,60),a=(r.rs1d||0)>=0.3?'↑':(r.rs1d||0)<=-0.3?'↓':'→';
-      var ac=(r.rs1d||0)>=0.3?'#22c55e':(r.rs1d||0)<=-0.3?'#ef4444':'var(--text3)';
-      sektorHTML+='<tr style="border-bottom:0.5px solid var(--border)">';
-      sektorHTML+='<td style="padding:3px 6px;font-weight:700;width:40px">'+r.sym+'</td>';
-      sektorHTML+='<td style="padding:3px 6px;font-size:10px;color:var(--text2);width:85px">'+(r.name||r.sym)+'</td>';
-      sektorHTML+='<td style="padding:3px 4px"><div style="height:5px;background:var(--bg3);border-radius:3px"><div style="height:100%;width:'+bw+'%;background:'+c+';border-radius:3px"></div></div></td>';
-      sektorHTML+='<td style="padding:3px 6px;text-align:right;font-weight:600;color:'+c+';width:52px">'+(p>=0?'+':'')+p.toFixed(2)+'%</td>';
-      sektorHTML+='<td style="padding:3px 4px;text-align:center;color:'+ac+'">'+a+'</td></tr>';
-      _txtp.push(r.sym+(p>=0?'+':'')+p.toFixed(1)+'%'+a);
-    });
-    sektorHTML+='</table>';sektorTxt=_txtp.join(' | ');
-  } else if(sektorEl){sektorTxt=sektorEl.innerText.trim().slice(0,300);}
-
-  // Farb-Helper
-  function scoreColor(v, lo, hi) {
-    if (v == null) return 'var(--text3)';
-    return v >= hi ? 'var(--green)' : v >= lo ? 'var(--amber)' : 'var(--red)';
-  }
-  function val(v, suffix) { return v != null ? v + (suffix||'') : '—'; }
-
-  // Strategie-Gates HTML
-  var stratHtml = '';
-  if (gates) {
-    var sL = (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_LABELS) || {};
-    var sOrderTs = (typeof KoMarketState !== 'undefined' && KoMarketState.STRATEGY_ORDER) || Object.keys(gates.strategies);
-    var cMap = {
-      green: { col:'#22c55e', bg:'rgba(34,197,94,0.12)',  icon:'🟢' },
-      amber: { col:'#f59e0b', bg:'rgba(245,158,11,0.12)', icon:'🟡' },
-      red:   { col:'#ef4444', bg:'rgba(239,68,68,0.10)',  icon:'🔴' },
-    };
-    stratHtml = sOrderTs.filter(function(k) { return gates.strategies[k]; }).map(function(k) {
-      var s = gates.strategies[k];
-      var cKey = s.color || (s.active ? 'green' : 'red');
-      var c = cMap[cKey] || cMap.red;
-      return '<span style="font-size:10px;padding:2px 7px;border-radius:10px;background:' +
-        c.bg + ';color:' + c.col + ';border:0.5px solid ' + c.col + ';white-space:nowrap" title="' + (s.note||'') + '">' +
-        c.icon + ' ' + (sL[k] || k) + '</span>';
-    }).join(' ');
-  }
-
-  // Messwert-Reihe
-  function metricRow(label, value, color) {
-    return '<tr><td style="padding:3px 8px;color:var(--text3);font-size:11px;white-space:nowrap">' + label + '</td>' +
-      '<td style="padding:3px 8px;font-weight:600;font-size:11px;color:' + (color||'var(--text)') + '">' + value + '</td></tr>';
-  }
-
-  var html = '<div id="tearsheet-modal" style="position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,0.88);backdrop-filter:blur(6px);overflow-y:auto;-webkit-overflow-scrolling:touch;padding:1rem 1rem 3rem">' +
-    '<div id="tearsheet-body" style="width:min(780px,100%);background:var(--bg);border-radius:16px;border:1px solid var(--border2);overflow:visible;margin:0 auto;max-height:calc(100vh - 2rem);overflow-y:auto;-webkit-overflow-scrolling:touch">' +
-
-    // Header
-    '<div style="background:linear-gradient(135deg,var(--bg3),var(--bg));padding:1.25rem 1.5rem;border-bottom:1px solid var(--border2);display:flex;align-items:center;justify-content:space-between">' +
-      '<div>' +
-        '<div style="font-size:10px;color:var(--text3);letter-spacing:2px;margin-bottom:3px">UNDERLYINGIQ · MORNING BRIEFING</div>' +
-        '<div style="font-size:20px;font-weight:700;color:var(--text)">' + dateStr + '</div>' +
-        '<div style="font-size:11px;color:var(--text3);margin-top:2px">Stand: ' + timeStr + ' Uhr · Alle Angaben ohne Gewähr · §1 WpHG' + staleBadge + dataQualityBadge + '</div>' +
-      '</div>' +
-      '<div style="display:flex;gap:8px;align-items:center">' +
-        '<button onclick="printTearsheet()" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);font-size:11px;cursor:pointer" title="Als PDF drucken"><i class="ti ti-printer"></i> PDF</button>' +
-        '<button onclick="saveTearsheetJSON()" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);font-size:11px;cursor:pointer" title="Als JSON speichern"><i class="ti ti-download"></i> JSON</button>' +
-        '<button onclick="closeTearsheet()" style="background:none;border:none;color:var(--text3);font-size:22px;cursor:pointer;padding:4px;line-height:1">✕</button>' +
-      '</div>' +
-    '</div>' +
-
-    // Regime Block
-    '<div style="padding:1rem 1.5rem;border-bottom:1px solid var(--border)">' +
-      '<div style="font-size:9px;color:var(--text3);letter-spacing:1.5px;margin-bottom:.5rem">MARKT-REGIME · MARKET STATE ENGINE v2.0</div>' +
-      '<div style="font-size:16px;font-weight:700;color:' + (gates ? gates.color : 'var(--text2)') + ';margin-bottom:.4rem">' + (gates ? gates.label : '— Kein Regime') + '</div>' +
-      '<div style="font-size:11px;color:var(--text2);margin-bottom:.6rem">' + (gates ? gates.description : '') + '</div>' +
-      '<div style="display:flex;flex-wrap:wrap;gap:5px">' + stratHtml + '</div>' +
-      (gates ? '<div style="margin-top:.5rem;font-size:11px;color:' + gates.color + ';font-weight:500">→ ' + gates.action + '</div>' : '') +
-    '</div>' +
-
-    // Messwerte 2-Spalten
-    '<div style="display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--border)">' +
-
-      // Volatilität & Flow
-      '<div style="padding:1rem 1.5rem;border-right:1px solid var(--border)">' +
-        (results.iosMarket ? '<div style="margin:0 0 10px;padding:7px 10px;border-radius:7px;border-left:3px solid ' + (results.iosMarket.iosMarketScore>=85?'#22c55e':results.iosMarket.iosMarketScore>=70?'#f0a93a':'#ef4444') + ';background:rgba(0,0,0,0.06)"><div style="display:flex;align-items:center;gap:6px;margin-bottom:3px"><span style="font-size:9px;font-weight:700;color:var(--text3);letter-spacing:1px">IOS MARKET</span><b style="font-size:15px;color:' + (results.iosMarket.iosMarketScore>=85?'#22c55e':results.iosMarket.iosMarketScore>=70?'#f0a93a':'#ef4444') + '">' + results.iosMarket.iosMarketScore + '</b><span style="font-size:10px;padding:1px 5px;border-radius:4px;background:' + (results.iosMarket.iosMarketScore>=85?'#22c55e':results.iosMarket.iosMarketScore>=70?'#f0a93a':'#ef4444') + ';color:#fff;font-weight:700">' + (results.iosMarket.iosMarketRating||'') + '</span></div><div style="font-size:11px;font-weight:700;color:' + (results.iosMarket.iosMarketScore>=85?'#22c55e':results.iosMarket.iosMarketScore>=70?'#f0a93a':'#ef4444') + '">' + (results.iosMarket.iosMarketDecision||'—') + '</div><div style="font-size:10px;color:var(--text3);margin-top:2px">Trend ' + results.iosMarket.iosMarketTrend + '/35 · Breadth ' + results.iosMarket.iosMarketBreadth + '/25 · Risk ' + results.iosMarket.iosMarketRisk + '/20</div></div>' : '') +
-        (results.fearGreed ? (function(fg){
-          var fgc = fg.score>=75?'#22c55e':fg.score>=55?'#4f8ef7':fg.score>=40?'#f0a93a':fg.score>=25?'#f97316':'#ef4444';
-          var fgL = fg.score>=75?'😀 Extreme Greed':fg.score>=55?'🙂 Greed':fg.score>=40?'😐 Neutral':fg.score>=25?'😟 Fear':'😱 Extreme Fear';
-          return '<div style="margin-bottom:10px;padding:7px 10px;border-radius:7px;border-left:3px solid '+fgc+';background:rgba(0,0,0,0.06)">' +
-            '<div style="display:flex;align-items:center;gap:8px;margin-bottom:2px">' +
-            '<span style="font-size:9px;font-weight:700;color:var(--text3);letter-spacing:1px">FEAR & GREED</span>' +
-            '<b style="font-size:15px;color:'+fgc+'">'+fg.score+'</b>' +
-            '<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:'+fgc+';color:#fff;font-weight:700">'+fgL+'</span>' +
-            '</div>' +
-            (fg.previous?'<div style="font-size:10px;color:var(--text3)">Vortag: '+fg.previous+'</div>':'') +
-          '</div>';
-        })(results.fearGreed) : '') +
-        (results.shillerCape ? (function(sc){
-          var cc = sc.cape>35?'#ef4444':sc.cape>28?'#f97316':sc.cape>22?'#f0a93a':'#22c55e';
-          var cl = sc.cape>35?'Stark überbewertet':sc.cape>28?'Überbewertet':sc.cape>22?'Erhöht':'Fair';
-          return '<div style="margin-bottom:10px;padding:7px 10px;border-radius:7px;border-left:3px solid '+cc+';background:rgba(0,0,0,0.06)">' +
-            '<div style="display:flex;align-items:center;gap:8px">' +
-            '<span style="font-size:9px;font-weight:700;color:var(--text3);letter-spacing:1px">SHILLER CAPE</span>' +
-            '<b style="font-size:15px;color:'+cc+'">'+sc.cape+'</b>' +
-            '<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:'+cc+';color:#fff;font-weight:700">'+cl+'</span>' +
-            '</div>' +
-            '<div style="font-size:9px;color:var(--text3);margin-top:2px">Hist. Ø ~17 · Dot-com: 44 · 2009: 13</div>' +
-          '</div>';
-        })(results.shillerCape) : '') +
-        '<div style="font-size:9px;color:var(--text3);letter-spacing:1.5px;margin-bottom:.5rem">VOLATILITÄT & FLOW</div>' +
-        '<table style="width:100%;border-collapse:collapse">' +
-          metricRow('VIX', val(results.vix), scoreColor(results.vix, 12, 20) === 'var(--green)' ? '#22c55e' : results.vix < 20 ? '#f0a93a' : '#ef4444') +
-          metricRow('VIX Term', metrics ? metrics.term_structure : '—', metrics && metrics.term_structure === 'CONTANGO' ? '#22c55e' : '#f0a93a') +
-          metricRow('VVIX', metrics ? val(metrics.vvix_raw,'') + ' (Z: ' + val(metrics.vvix_z20,'') + ')' : '—') +
-          metricRow('SKEW', metrics ? val(metrics.skew_raw,'') + ' (Pct: ' + val(metrics.skew_pct20,'%') + ')' : '—') +
-          (function(){
-            var _pcr = (window._alphaData && _alphaData.market && _alphaData.market.pcr) ? _alphaData.market.pcr : null;
-            if (!_pcr || _pcr.pcr == null) return metricRow('PCR', 'n/v');
-            var _pcrTxt = _pcr.pcr + (_pcr.source === 'vix_proxy' ? ' [VIX-Proxy]' : _pcr.source === 'cboe' ? ' [CBOE]' : '');
-            return metricRow('PCR', _pcrTxt + ' (' + (_pcr.signal||'') + ')');
-          })() +
-          (function(){
-            var _dg = (window._alphaData && _alphaData.market && _alphaData.market.dixGex) ? _alphaData.market.dixGex : null;
-            if (!_dg || _dg.dixEtfBasket == null) return metricRow('DIX (ETF-Korb)', 'n/v — kein Datenfeed');
-            return metricRow('DIX (ETF-Korb)', _dg.dixEtfBasket + '% [FINRA]');
-          })() +
-          (function(){
-            var _dg = (window._alphaData && _alphaData.market && _alphaData.market.dixGex) ? _alphaData.market.dixGex : null;
-            if (!_dg || _dg.dix == null || _dg.source !== 'squeezemetrics') return metricRow('DIX (S&P500)', 'n/v — kein Datenfeed');
-            return metricRow('DIX (S&P500)', _dg.dix + '% [SqueezeMetrics]');
-          })() +
-          metricRow('DIX Z-Score', metrics && metrics.dix_z20 != null ? val(metrics.dix_z20) : 'n/v — keine Historie') +
-          metricRow('GEX (AAPL-Proxy) Z', metrics && metrics.gex_z20 != null ? val(metrics.gex_z20) : 'n/v — keine Historie') +
-          metricRow('Dark Pool Flow', val(results.dpScore, '/100'), scoreColor(results.dpScore, 40, 60)) +
-          metricRow('Flow Signal', dpSig ? dpSig.emoji + ' ' + dpSig.label : '—') +
-        '</table>' +
-      '</div>' +
-
-      // Makro
-      '<div style="padding:1rem 1.5rem">' +
-        '<div style="font-size:9px;color:var(--text3);letter-spacing:1.5px;margin-bottom:.5rem">MAKRO-INDIKATOREN</div>' +
-        '<table style="width:100%;border-collapse:collapse">' +
-          metricRow('Treasury Stress', val(results.tsiScore, '/100'), scoreColor(results.tsiScore, 35, 60) === 'var(--green)' ? '#22c55e' : results.tsiScore > 60 ? '#ef4444' : '#f0a93a') +
-          metricRow('Intermarket Risk', (document.getElementById('intermarket-score') ? document.getElementById('intermarket-score').textContent : '—')) +
-          metricRow('NDX Breadth', (document.getElementById('breadth-pct') ? document.getElementById('breadth-pct').textContent : '—')) +
-          metricRow('Bull Indikator', (document.getElementById('bull-score') ? document.getElementById('bull-score').textContent : '—')) +
-          metricRow('QQQ Markov', window._lastQqqRegime || '—') +
-        '</table>' +
-      '</div>' +
-    '</div>' +
-
-    // Distribution Days Warnblock (IOS Konzept-Integration, August 2026)
-    (function(){
-      var dd = window._kvMasterData && window._kvMasterData.market && window._kvMasterData.market.distributionDays
-               ? window._kvMasterData.market.distributionDays : null;
-      if (!dd || dd.dd_spy == null || !dd.dd_alert) return '';
-      var sev = dd.dd_severity || 'None';
-      var col = sev === 'Danger' ? '#ef4444' : '#f97316';
-      var bg  = sev === 'Danger' ? 'rgba(239,68,68,0.10)' : 'rgba(249,115,22,0.10)';
-      var ico = sev === 'Danger' ? '\uD83D\uDD34' : '\uD83D\DFE1';
-      var lbl = sev === 'Danger' ? 'DANGER — Markt unter Distribution' : 'WATCH — Distribution nimmt zu';
-      var tip = sev === 'Danger'
-        ? '≥6 DD: Neue Long-Positionen vermeiden. Stops eng ziehen. Auf Markt-Bestätigung warten.'
-        : '4–5 DD: Selektiv bleiben. Breakouts nur bei starkem Volumen.';
-      return '<div style="padding:1rem 1.5rem;border-bottom:1px solid var(--border)">'
-        + '<div style="font-size:9px;color:var(--text3);letter-spacing:1.5px;margin-bottom:.5rem">DISTRIBUTION DAYS (O\'NEIL/IBD · 25T)</div>'
-        + '<div style="padding:8px 12px;border-radius:8px;border-left:3px solid ' + col + ';background:' + bg + '">'
-        +   '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">'
-        +     '<b style="font-size:12px;color:' + col + '">' + ico + ' ' + lbl + '</b>'
-        +   '</div>'
-        +   '<div style="font-size:11px;color:var(--text2);display:flex;gap:1.5rem;flex-wrap:wrap;margin-bottom:4px">'
-        +     '<span>SPY: <b style="color:' + col + '">' + dd.dd_spy + ' DD</b></span>'
-        +     '<span>QQQ: <b style="color:' + col + '">' + dd.dd_qqq + ' DD</b></span>'
-        +     '<span>Score: <b>' + dd.dd_score + '/100</b></span>'
-        +   '</div>'
-        +   '<div style="font-size:10px;color:var(--text3)">' + tip + '</div>'
-        + '</div>'
-        + '</div>';
-    })() +
-
-    // Sektor RS
-    '<div style="padding:1rem 1.5rem;border-bottom:1px solid var(--border)">' +
-      '<div style="font-size:9px;color:var(--text3);letter-spacing:1.5px;margin-bottom:.4rem">SEKTOR RELATIVE STÄRKE vs. SPY</div>' +
-      '<div style="font-size:11px;color:var(--text2);line-height:1.7;white-space:pre-wrap">' + sektorTxt + '</div>' +
-    '</div>' +
-
-    // KI-Analyse
-    '<div style="padding:1rem 1.5rem;border-bottom:1px solid var(--border)">'
-      + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.5rem">'
-        + '<div style="font-size:9px;color:var(--text3);letter-spacing:1.5px">KI-MARKTANALYSE</div>'
-        + (results.kiBriefing ? '<button id="ts-simple-btn" onclick="generateSimpleTearsheet()" style="font-size:10px;padding:3px 10px;border-radius:6px;border:0.5px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer" title="Allgemeinverständliche Umformulierung"><i class=\"ti ti-text-size\"></i> Kurz und bündig</button>' : '')
-      + '</div>'
-      + (results.time ? '<div style="font-size:10px;color:var(--text3);margin-bottom:.5rem;padding:4px 8px;background:var(--bg3);border-radius:6px;border-left:2px solid var(--amber)">'
-        + '⏱ Die Ampelfarben in diesem Text spiegeln den Marktkontext von ' + results.time + ' Uhr wider (Briefing-Erstellungszeit) — sie bleiben bis zum nächsten Briefing-Abruf eingefroren. Die Live-Ampel im Übersichts-Tab zeigt den aktuellen Stand. Abweichungen zwischen KI-Text und Live-Ampel sind möglich wenn MCM-Context-Downgrades nach Briefing-Erstellung aktiv wurden.'
-        + '</div>' : '')
-      + '<div id="ts-ki-text" style="font-size:12px;color:var(--text);line-height:1.8;white-space:pre-wrap;min-height:120px">'
-        + (results.kiBriefing || (_briefingMissingText(results)
-            ? '<span style="color:var(--text3)">' + _escHtml112(_briefingMissingText(results)) + '</span>'
-            : '<span style="color:var(--text3)">KI-Token nicht gesetzt — Markt-Einschätzung nicht verfügbar.</span>'))
-      + '</div>'
-      + '<div id="ts-simple-result" style="display:none;margin-top:.75rem;padding:.75rem;background:var(--bg3);border-radius:8px;border-left:2px solid var(--accent)">'
-        + '<div style="font-size:9px;color:var(--text3);letter-spacing:1px;margin-bottom:.4rem">KURZ UND BÜNDIG · KI-UMFORMULIERUNG</div>'
-        + '<div id="ts-simple-text" style="font-size:12px;color:var(--text);line-height:1.8;white-space:pre-wrap"></div>'
-      + '</div>'
-    + '</div>'
-
-    // Footer
-    '<div style="padding:.75rem 1.5rem;background:var(--bg);display:flex;align-items:center;justify-content:space-between">' +
-      '<div style="font-size:10px;color:var(--text3)">UnderlyingIQ · Kein Anlageberatung gem. §1 WpHG · Nur für persönliche Nutzung</div>' +
-      '<button onclick="closeTearsheet()" style="font-size:11px;padding:5px 14px;border-radius:8px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer">Schließen</button>' +
-    '</div>' +
-
-    '</div></div>';
-
-  document.body.insertAdjacentHTML('beforeend', html);
+  var proj = _tsBuildProjection(_tsInputFromResults(results || {}, new Date()));
+  window._lastTearsheetData = proj;
+  document.body.insertAdjacentHTML('beforeend', _tsRenderHtml(proj));
   document.body.style.overflow = 'hidden';
+}
 
-  // Tearsheet-Daten für Speicherung merken
-  window._lastTearsheetData = results;
+// Export: nur die eingefrorene Projektion (keine KoMarketState-Werte mehr)
+function _tsExportObject(proj, now) {
+  return { exportedAt: (now && typeof now.toISOString === 'function' ? now : new Date()).toISOString(), tearsheet: proj };
+}
+
+function saveTearsheetJSON() {
+  var proj = window._lastTearsheetData;
+  if (!proj) return;
+  var blob = new Blob([JSON.stringify(_tsExportObject(proj, new Date()), null, 2)], { type: 'application/json' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'UnderlyingIQ-Briefing-' + (proj.tradingDay || proj.referenceDay || 'live') + '.json';
+  a.click();
 }
 
 function printTearsheet() {
@@ -25380,30 +25562,6 @@ function printTearsheet() {
     if (w) { w.focus(); w.print(); }
     URL.revokeObjectURL(url);
   }, 600);
-}
-
-function saveTearsheetJSON() {
-  var data = window._lastTearsheetData;
-  if (!data) return;
-  var regime  = (typeof KoMarketState !== 'undefined') ? KoMarketState._lastRegime : null;
-  var metrics = (typeof KoMarketState !== 'undefined') ? KoMarketState._lastMetrics : null;
-  var export_data = {
-    generated: new Date().toISOString(),
-    date:      data.date,
-    time:      data.time,
-    regime:    regime,
-    metrics:   metrics,
-    vix:       data.vix,
-    dpScore:   data.dpScore,
-    dpSignal:  data.dpSignal,
-    tsiScore:  data.tsiScore,
-    kiBriefing: data.kiBriefing,
-  };
-  var blob = new Blob([JSON.stringify(export_data, null, 2)], {type: 'application/json'});
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'UnderlyingIQ-Briefing-' + data.date + '.json';
-  a.click();
 }
 
 function showToast(msg) {
@@ -25434,7 +25592,7 @@ function updateScannerHint() {
   if (!hintEl) return;
   try {
     var today = new Date().toISOString().slice(0,10);
-    var cached = JSON.parse(localStorage.getItem('morning_briefing_' + today) || 'null');
+    var cached = JSON.parse(localStorage.getItem(_morningCacheKey()) || 'null');
     if (cached && cached.regime) {
        // BUGFIX v376/v384: label/action/color von getStrategyGates (zuverlässig), strategies von _lastMseResult
        var _cBase2 = (typeof KoMarketState !== 'undefined' && cached.regime) ? KoMarketState.getStrategyGates(cached.regime) : null;
@@ -27982,14 +28140,18 @@ async function loadDarkPool(forceReload) {
       .forEach(id => _dpSet(id, 'N/A'));
   }
 
-  // ── Echter FINRA-DIX (ETF-Korb), separat von der Volumen-Heuristik ──
+  // ── DIX-Proxy (FINRA-ETF-Korb), separat von der Volumen-Heuristik ──
   var _finraBox = document.getElementById('dp-finra-dix-box');
   if (_finraBox) {
     var _fd = (window._alphaData && _alphaData.market && _alphaData.market.dixGex) ? _alphaData.market.dixGex : null;
-    if (_fd && _fd.dixEtfBasket != null) {
+    // Nur bei bekannter FINRA-Quelle und gueltigem Wert anzeigen, mit Stand (REVIEW-06 Befund 3)
+    // Wertebereich wie im Tearsheet (TS_BLOCK_SCHEMA.dixEtfBasket: 'pct'), REVIEW-07
+    if (_fd && typeof _fd.dixEtfBasket === 'number' && isFinite(_fd.dixEtfBasket)
+        && _fd.dixEtfBasket >= 0 && _fd.dixEtfBasket <= 100
+        && (_fd.dixEtfBasketSource === 'finra_regsho_csv' || _fd.dixEtfBasketSource === 'finra_regshodaily')) {
       _finraBox.style.display = 'block';
       var _fdValEl = document.getElementById('dp-finra-dix-val');
-      if (_fdValEl) _fdValEl.textContent = _fd.dixEtfBasket + '%';
+      if (_fdValEl) _fdValEl.textContent = _fd.dixEtfBasket + '% · Stand ' + (_fd.dixEtfBasketDate || '—');
     } else {
       _finraBox.style.display = 'none';
     }
@@ -28183,15 +28345,15 @@ async function generateDpKI(data, scoreObj, signal) {
   }
   var _realDix = (window._alphaData && _alphaData.market && _alphaData.market.dixGex) ? _alphaData.market.dixGex : {};
   if (_realDix.dixEtfBasket != null) {
-    ctx.push('DIX (ETF-Korb SPY/QQQ/IWM/DIA, FINRA regShoDaily — ECHTE Daten): ' + _realDix.dixEtfBasket + '% — strukturell höher als klassischer S&P-500-DIX, nicht 1:1 vergleichbar, stets als "ETF-Korb" kennzeichnen.');
+    ctx.push('DIX (ETF-Korb, Proxy: FINRA Off-Exchange-Short-Volume-Quote SPY/QQQ/IWM/DIA' + (_realDix.dixEtfBasketDate ? ', Stand ' + _realDix.dixEtfBasketDate : '') + '): ' + _realDix.dixEtfBasket + '% — strukturell höher als klassischer S&P-500-DIX, nicht 1:1 vergleichbar, stets als "ETF-Korb" kennzeichnen.');
   } else {
     ctx.push('DIX (Dark Pool Index): n/v — kein freier Datenfeed verfügbar. NIEMALS einen Wert nennen oder schätzen.');
   }
-  if (_realDix.dix != null && _realDix.source === 'squeezemetrics') {
-     ctx.push('DIX (S&P-500-Basis, SqueezeMetrics — ECHTE Daten): ' + _realDix.dix + '%');
+  if (_realDix.dix != null && _realDix.source === 'squeezemetrics' && !/_fallback$/.test(String(_realDix.dixSource || ''))) {   // v520 (#110)
+     ctx.push('DIX (S&P-500-Basis, SqueezeMetrics' + (_realDix.date ? ', Stand ' + _realDix.date : '') + '): ' + _realDix.dix + '%');
   }  
   if (_realDix.gex != null && _realDix.source === 'squeezemetrics') {
-     ctx.push('GEX (SPY-Markt-Level, SqueezeMetrics — ECHTE Daten): ' + _realDix.gex + ' Mrd');
+     ctx.push('GEX (SPY-Markt-Level, SqueezeMetrics' + (_realDix.date ? ', Stand ' + _realDix.date : '') + '): ' + _realDix.gex + ' Mrd');
   } else {
      ctx.push('GEX (SPY/QQQ Markt-Level): n/v — kein freier Datenfeed verfügbar. NIEMALS einen Wert nennen oder schätzen.');
   }
@@ -28275,8 +28437,8 @@ async function generateDpKI(data, scoreObj, signal) {
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@4e2b895/ko-market-state.js"></script>
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@99277ac/ko-darkpool.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@f6e398e/ko-scanner.js"></script>
-  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@6fabca4/ko-prompts.js"></script>
-<script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@749e790/ko-home.js"></script>
+  <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@b2b2a17/ko-prompts.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@ff0c243/ko-home.js"></script>
   <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@1027955/ko-indicators-loader.js"></script>
 <!-- ko-trackrecord.js — Track-Record Phase C (31.07.2026, EIC-only, Spec §9.3) -->
 <script src="https://cdn.jsdelivr.net/gh/ahsub/ko-modules@e4f93297/ko-trackrecord.js"></script>
