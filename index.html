@@ -2035,7 +2035,7 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
           <div id="mse-gates" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:.3rem"></div>
           <div data-app-gate-warning="scanner-box" role="note" style="font-size:11px;line-height:1.45;color:var(--amber);border-left:3px solid var(--amber);padding:4px 8px;margin-bottom:.35rem">⚠ App-Berechnung mit bekannten Fehlern, nicht als Freigabe verwenden. Maßgeblich ist die Server-Ampel im Briefing, sofern dort ein geprüfter, aktueller Stand vorliegt.</div>
           <!-- Action Text -->
-          <div id="rc-action" style="font-size:11px;color:var(--text3)">Lädt…</div>
+          <div id="rc-action" style="display:none"></div>
         </div>
 
         <!-- MSE Detail Modal Trigger -->
@@ -7068,7 +7068,7 @@ function unlockApp(){
         clickHint = ' — Klicken für passendes Leaderboard';
       }
       var cursor = clickable ? 'cursor:pointer' : 'cursor:help';
-      var title  = (s.note || '') + clickHint;
+      var title  = clickHint.replace(/^ — /, '');   // C1b (#181): ohne Strategie-Notiz
 
       // Nicht-klickbare Chips: keine Button-Optik (kein Hintergrund/Rand,
       // nur farbiger Text) — verhindert Verwechslung mit echten Buttons,
@@ -7098,8 +7098,7 @@ function unlockApp(){
         badge.textContent = result.label || (KoMarketState && KoMarketState._lastRegime) || '—';
         if (result.color) { badge.style.color = result.color; badge.style.borderLeft = '3px solid ' + result.color; }
       }
-      var actionEl = document.getElementById('rc-action');
-      if (actionEl && result.action) { actionEl.textContent = result.action; if (result.color) actionEl.style.color = result.color; }
+      // C1b (#181): Regime-Satz (result.action) wird an der App-Ampel nicht mehr angezeigt.
     }
   };
   // Event-Bus: 'ko:regimeChanged' — jede Stelle die _lastMseResult ändert,
@@ -14206,7 +14205,7 @@ renderCard = function(t, state){
         var active = stratInfo.active;
         var badge  = document.createElement('div');
         badge.className = 'regime-badge';
-        badge.title     = stratInfo.note + ' · Regime: ' + (KoMarketState._lastRegime || '—');
+        badge.title     = 'Regime: ' + (KoMarketState._lastRegime || '—');   // C1b (#181): ohne Strategie-Notiz
         badge.style.cssText = 'font-size:9px;padding:2px 6px;border-radius:4px;margin:3px 0 0;display:inline-flex;align-items:center;gap:3px;'
           + (active
             ? 'background:rgba(34,197,94,0.1);color:var(--green);border:0.5px solid rgba(34,197,94,0.3)'
@@ -23798,7 +23797,7 @@ function showMSEDetail() {
     var icon = cKey === 'green' ? '🟢' : cKey === 'amber' ? '🟡' : '🔴';
     return '<div style="background:' + c.bg + ';border-radius:8px;padding:8px 12px;margin-bottom:6px;border-left:3px solid ' + c.col + '">'
       + '<div style="font-size:12px;font-weight:600;color:' + c.col + '">' + icon + ' ' + (strategyLabels[key] || key) + '</div>'
-      + '<div style="font-size:11px;color:var(--text3);margin-top:2px">' + s.note + '</div>'
+      // C1b (#181): Strategie-Notiz wird nicht angezeigt
       + '</div>';
   }).join('');
 
@@ -23835,10 +23834,7 @@ function showMSEDetail() {
     + _appGateWarningHtml('mse-detail', false)
     + stratsHtml
     + '</div>'
-    // Action
-    + '<div style="padding:.75rem 1.25rem;background:var(--bg3);border-bottom:1px solid var(--border2)">'
-    + '<div style="font-size:11px;font-weight:600;color:' + gates.color + '">' + gates.action + '</div>'
-    + '</div>'
+    // C1b (#181): Regime-Satz (gates.action) wird nicht angezeigt
     // Close
     + '<div style="padding:.75rem 1.25rem">'
     + '<button id="mse-close-btn" style="width:100%;padding:8px;border-radius:10px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);font-size:13px;cursor:pointer">'
@@ -25626,7 +25622,7 @@ function updateScannerHint() {
           label: _cBase2.label, action: _cBase2.action, color: _cBase2.color, description: _cBase2.description,
        } : null;
        if (gates) {
-         hintEl.textContent = gates.label + ' · ' + gates.action;
+         hintEl.textContent = gates.label;   // C1b (#181): ohne Regime-Satz
         hintEl.parentElement.style.color = gates.color;
         return;
       }
@@ -25634,7 +25630,7 @@ function updateScannerHint() {
     // Fallback: letztes gespeichertes Regime
     if (typeof KoMarketState !== 'undefined' && KoMarketState._lastRegime) {
       var g = KoMarketState.getStrategyGates(KoMarketState._lastRegime);
-      hintEl.textContent = g.label + ' · ' + g.action;
+      hintEl.textContent = g.label;   // C1b (#181): ohne Regime-Satz
       hintEl.parentElement.style.color = g.color;
     } else {
       hintEl.textContent = 'Markteinschätzung via Morning Briefing verfügbar';
