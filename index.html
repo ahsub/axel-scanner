@@ -1953,6 +1953,7 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
           <div id="home-strategy-gates" style="display:flex;gap:5px;flex-wrap:wrap">
             <span style="font-size:11px;color:var(--text3)">Noch keine Regime-Daten</span>
           </div>
+          <div data-app-gate-warning="home" role="note" style="font-size:11px;line-height:1.45;color:var(--amber);border-left:3px solid var(--amber);padding:4px 8px;margin-top:.55rem">⚠ App-Berechnung mit bekannten Fehlern, nicht als Freigabe verwenden. Maßgeblich ist die Server-Ampel im Briefing, sofern dort ein geprüfter, aktueller Stand vorliegt.</div>
         </div>
 
         <!-- Haupt-Card: Makro + Morning Briefing vereint -->
@@ -2032,6 +2033,7 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
           </div>
           <!-- Strategie-Gates (werden nach Regime aktualisiert) -->
           <div id="mse-gates" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:.3rem"></div>
+          <div data-app-gate-warning="scanner-box" role="note" style="font-size:11px;line-height:1.45;color:var(--amber);border-left:3px solid var(--amber);padding:4px 8px;margin-bottom:.35rem">⚠ App-Berechnung mit bekannten Fehlern, nicht als Freigabe verwenden. Maßgeblich ist die Server-Ampel im Briefing, sofern dort ein geprüfter, aktueller Stand vorliegt.</div>
           <!-- Action Text -->
           <div id="rc-action" style="font-size:11px;color:var(--text3)">Lädt…</div>
         </div>
@@ -2212,6 +2214,7 @@ background:var(--bg3);color:var(--text2)">↓ Bear</button>
         <div class="progress"><div class="progress-fill" id="scan-bar" style="width:0%"></div></div>
       </div>
 
+      <div data-app-gate-warning="scanner-list" role="note" style="font-size:11px;line-height:1.45;color:var(--amber);border-left:3px solid var(--amber);padding:4px 8px;margin-bottom:.6rem">⚠ Zeichen an den Karten: App-Berechnung mit bekannten Fehlern, nicht als Freigabe verwenden. Maßgeblich ist die Server-Ampel im Briefing, sofern dort ein geprüfter, aktueller Stand vorliegt.</div>
       <div id="scan-container"></div>
       <div style="font-size:11px;color:var(--text3);margin-top:.5rem" id="scanner-market-hint">
         <i class="ti ti-info-circle"></i> <span id="scanner-hint-text">Markteinschätzung wird geladen…</span>
@@ -14209,6 +14212,7 @@ renderCard = function(t, state){
             ? 'background:rgba(34,197,94,0.1);color:var(--green);border:0.5px solid rgba(34,197,94,0.3)'
             : 'background:rgba(239,68,68,0.1);color:var(--red);border:0.5px solid rgba(239,68,68,0.3)');
         badge.innerHTML = (active ? '✓ ' : '✗ ') + gates.label.replace(/^[^ ]+ /, '');
+        badge.insertAdjacentHTML('afterbegin', _appGateWarningMark());
 
         // Einfügen unterhalb Ticker-Head
         var head = cardEl.querySelector('.ticker-head');
@@ -23738,6 +23742,26 @@ async function updateMarketWeatherWidget(dpData, vix, tsiScore) {
   }
 }
 
+// C1-180 BEGIN — Warnhinweis an allen App-Ampeln (uiq-tracker #180, nur Anzeige)
+// Reine Darstellung: liest und aendert keine Gates, keinen Marktkontext und keinen Prompt.
+// Derselbe Wortlaut steht fest im HTML an den Elementen mit data-app-gate-warning (Startseite,
+// Regime-Kasten, Liste im Scanner); tests/app-gate-warning-180.test.js prueft die Gleichheit.
+var APP_GATE_WARNING_TEXT = 'App-Berechnung mit bekannten Fehlern, nicht als Freigabe verwenden. '
+  + 'Maßgeblich ist die Server-Ampel im Briefing, sofern dort ein geprüfter, aktueller Stand vorliegt.';
+// place: Kennung der Stelle; gatesInText: true, wenn die App-Ampel in den angezeigten KI-Text einging.
+function _appGateWarningHtml(place, gatesInText) {
+  return '<div data-app-gate-warning="' + place + '" role="note" style="font-size:11px;line-height:1.45;color:var(--amber);'
+    + 'border-left:3px solid var(--amber);padding:4px 8px;margin-bottom:.6rem;white-space:normal">⚠ '
+    + (gatesInText ? 'Die Strategie-Ampel der App ist in diesen KI-Text eingegangen. ' : '')
+    + APP_GATE_WARNING_TEXT + '</div>';
+}
+function _appGateWarningMark() {
+  return '<span data-app-gate-warning="card" role="img" aria-label="Warnung: App-Berechnung mit bekannten Fehlern">⚠</span>';
+}
+function _appGateWarningGatesPassed() {
+  return !!(window._lastMseResult && window._lastMseResult.strategies);
+}
+// C1-180 END
 // MSE Detail Modal
 function showMSEDetail() {
   var regime  = KoMarketState._lastRegime;
@@ -23808,6 +23832,7 @@ function showMSEDetail() {
     // Strategy Gates
     + '<div style="padding:.75rem 1.25rem;border-bottom:1px solid var(--border2)">'
     + '<div style="font-size:10px;color:var(--text3);font-weight:600;margin-bottom:.4rem">STRATEGY ROUTER</div>'
+    + _appGateWarningHtml('mse-detail', false)
     + stratsHtml
     + '</div>'
     // Action
@@ -26370,6 +26395,7 @@ async function runBestOptionsOpportunityKI() {
   var _bestVolLabel = (best.ivRank != null) ? ('IVR:' + best.ivRank + '%')
                      : (best.hvp != null)    ? ('HVP:' + best.hvp + '%')
                      : 'Vol:--';
+  var _appGateWarningPassed = _appGateWarningGatesPassed();   // Stand beim Bau des Prompts
   var mkCtx = 'MARKTKONTEXT:\\nVIX: ' + (_getVixRobust() || '-') + '\\n' + _getMcmContextForPrompt()
     + '\n\nBESTER UNDERLYING ÜBER ALLE OPTIONS-STRATEGIEN (Gesamt-Score-Sieger):\n'
     + best.sym + ' Kurs:$' + (best.price||'--')
@@ -26399,6 +26425,7 @@ async function runBestOptionsOpportunityKI() {
     document.body.appendChild(modal);
     modal.addEventListener('click', function(e){ if (e.target === modal) modal.remove(); });
     if (statusEl) statusEl.textContent = '✓ ' + best.sym;
+    modal.firstElementChild.firstElementChild.insertAdjacentHTML('afterend', _appGateWarningHtml('options-best', _appGateWarningPassed));
     showKoToast('Beste Options-Kombination: ' + best.sym);
   } catch(e) {
     if (statusEl) statusEl.textContent = 'Fehler: ' + e.message;
@@ -26426,6 +26453,7 @@ async function runOptionsKiBriefing(strat) {
     if (statusEl) statusEl.textContent = 'Fehler: Strategie unbekannt (' + strat + ')';
     return;
   }
+  var _appGateWarningPassed = _appGateWarningGatesPassed();   // Stand beim Bau des Prompts
   var mkCtx = 'MARKTKONTEXT:' + '\n' + 'VIX: ' + (_getVixRobust() || '-') + '\n'
     + _getMcmContextForPrompt() + '\\n\\n'
     + 'OPTIONS-WATCHLIST (Top-' + tickers.length + ', HVP>=' + _optionsDeskFilter + '%):' + '\n'
@@ -26533,6 +26561,7 @@ async function runOptionsKiBriefing(strat) {
     var text = _digestCachedOptions || await koAiCall('ki_briefing', prompt, _isEicNowForOptions, strat);
     var contentEl = document.getElementById('ki-content');
     if (contentEl) contentEl.innerHTML = '<div style="white-space:pre-wrap;font-size:12px;line-height:1.6">' + text + '</div>';
+    if (contentEl && !_digestCachedOptions) contentEl.insertAdjacentHTML('afterbegin', _appGateWarningHtml('options-desk', _appGateWarningPassed));   // Digest-Text entsteht nicht aus diesem Prompt
     if (statusEl) statusEl.textContent = '';
   } catch(e) {
     var contentEl = document.getElementById('ki-content');
