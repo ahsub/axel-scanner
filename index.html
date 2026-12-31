@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="version" content="20261213-v520">          
+<meta name="version" content="20261231-v520.1">          
      <!-- CHECKLISTE: NEUES TICKER-FELD HINZUFÜGEN (07.09.2026)
      WICHTIG: ein neues Feld in market_aggregator.pys process_ticker() erreicht
      NICHT automatisch den KI-Prompt. Es gibt (Stand 07.09.2026) SIEBEN
@@ -28,6 +28,12 @@
      Bei jedem neuen Feld: alle sieben Stellen durchgehen, nicht nur die, die
      gerade im Fokus steht. -->
      <!-- CHANGELOG (neueste zuerst):
+     v520.1: Bugfix Twelve-Data-Warteschlange (31.12.2026): Scheiterte ein Abruf in
+           tdThrottledFetch() endgueltig (z. B. HTTP 404), blieb _tdQueue dauerhaft im
+           Fehlerzustand; alle folgenden Abrufe ohne Cache-Treffer wurden bis zum Neuladen
+           der Seite nicht mehr gesendet. Jetzt wird die Kette vom Fehler entkoppelt, der
+           Aufrufer erhaelt den Fehler unveraendert. Abstand und Retry-Logik unveraendert.
+           Basis: v520 (00420d2). Test: tests/td-queue.test.js.
      v520: uiq-tracker #110 Schritt 3-C (13.12.2026), Konzept 04 (Abnahme Axel 12.12.2026):
            Morning-Tearsheet aus EINEM Datenstand. Quelle nur der Server-Snapshot
            daily_market_snapshot (ab Aggregator v5.51.0 mit Block "tearsheet"); Uebergabe als
@@ -7900,7 +7906,7 @@ async function tdThrottledFetch(url,cacheKey){
   if(cached)return{data:cached,fromCache:true};
 
   // In Queue einreihen - serialisiert ALLE Requests global
-  const result = await (_tdQueue = _tdQueue.then(async function(){
+  const run = _tdQueue.then(async function(){
     // Warte bis Mindestabstand zum letzten Call erreicht ist
     const elapsed=Date.now()-_tdLastCall;
     if(_tdLastCall>0&&elapsed<TD_MIN_DELAY){
@@ -7930,8 +7936,10 @@ async function tdThrottledFetch(url,cacheKey){
       }
     }
     throw new Error('TD_RATE_LIMIT');
-  }));
-  return result;
+  });
+  // Kette vom Fehler entkoppeln: ein gescheiterter Abruf darf die folgenden nicht blockieren
+  _tdQueue = run.catch(function(){});
+  return await run;
 }
 function clearTdCache(){try{localStorage.removeItem(TD_CACHE_KEY);}catch(e){}}
 
