@@ -1,13 +1,83 @@
 {
   "_meta": {
-    "version": "1.1.0",
+    "version": "1.2.0",
     "created": "2026-07-14",
-    "updated": "2026-07-14",
+    "updated": "2027-01-02",
     "description": "UIQ Makro-Kalender — statische Event-Termine für MCM Calendar-Faktoren (fed_window, nfp_window, cpi_window)",
     "principle": "FAIL-CLOSED: Fehlt ein Event oder die ganze Datei, wird KEIN Flag gesetzt — die KI bekommt keinen Event-Hinweis statt eines falschen.",
-    "maintenance": "Jährliche Pflege im Dezember für das Folgejahr. FOMC: federalreserve.gov/monetarypolicy/fomccalendars.htm | NFP: erster Freitag im Monat (BLS) | CPI: bls.gov/schedule/news_release/cpi.htm",
+    "maintenance": "Jährliche Pflege im Dezember für das Folgejahr; Kalender soll mindestens 60 Tage über das aktuelle Datum hinaus reichen. FOMC: federalreserve.gov (Pressemitteilungen zum Terminplan, fomccalendars.htm) | CPI: bls.gov/schedule/news_release/cpi.htm | NFP: bls.gov/schedule/news_release/empsit.htm",
     "verification_status": "v1.1.0 (14.07.2026): FOMC- und CPI-Termine gegen federalreserve.gov / bls.gov abgeglichen (Axel, 14.07.2026). Zeitstempel als explizite UTC-ISO-Werte hinterlegt — KEIN Timezone-Parsing zur Laufzeit mehr (v1.0.0 nutzte 'T'+time_et+':00-04:00' hardcodiert, was bei EST-Terminen nach DST-Ende falsch gerechnet hätte). meeting_start_utc markiert den ersten Sitzungstag für optionale Zweitage-Fenster.",
-    "timezone_note": "US-Sommerzeit (EDT, UTC-4) endet 2026 am 01.11. (2:00 lokal). Termine ab 10.11. nutzen EST (UTC-5). Europäische Sommerzeit endet bereits am 25.10.2026 — deshalb weichen die MEZ-Anzeigezeiten für Okt-Termine (noch MESZ) von Nov/Dez-Terminen (schon MEZ) um 1h ab, obwohl die UTC-Werte hier korrekt und DST-unabhängig sind."
+    "timezone_note": "US-Sommerzeit (EDT, UTC-4) endet 2026 am 01.11. (2:00 lokal). Termine ab 10.11. nutzen EST (UTC-5). Europäische Sommerzeit endet bereits am 25.10.2026 — deshalb weichen die MEZ-Anzeigezeiten für Okt-Termine (noch MESZ) von Nov/Dez-Terminen (schon MEZ) um 1h ab, obwohl die UTC-Werte hier korrekt und DST-unabhängig sind.",
+    "coverage": {
+      "FOMC": "bis 26.01.2028",
+      "CPI": "bis 10.12.2027",
+      "NFP": "bis 03.12.2027"
+    },
+    "gap_2026_12_11_to_31": "Laut Quellen keine FOMC-, CPI- oder NFP-Termine zwischen 11.12. und 31.12.2026 (FOMC 08.–09.12., CPI 10.12., NFP 04.12. bereits erfasst; nächste: NFP 08.01., CPI 13.01., FOMC 27.01.2027). Keine Lücke durch Annahmen gefüllt.",
+    "status_values": "official = im offiziellen Veröffentlichungskalender; tentative = vorläufig, bis zur Bestätigung in der vorangehenden Sitzung (Fed)",
+    "timezone_note_2027": "Termine zwischen 14.03. und 27.03.2027 sowie zwischen 01.11. und 06.11.2027: US bereits/noch Sommerzeit, Europa noch/schon Winterzeit → Berliner Anzeigezeit 1 h früher als sonst (z. B. FOMC 17.03.2027 19:00 MEZ, NFP 05.11.2027 13:30 MEZ).",
+    "field_definitions": {
+      "decision_utc": "Zeitpunkt der Veröffentlichung bzw. des geldpolitischen Entscheids in UTC; Grundlage der Kalenderfenster in Client und Server.",
+      "meeting_start_utc": "Technischer Tagesanker: 00:00 UTC des ersten Sitzungstags (entspricht 19:00/20:00 ET am Vorabend). Keine offizielle Sitzungsbeginn-Uhrzeit; dient nur als Beginn eines Zweitage-Fensters.",
+      "decision_time_basis": "official_schedule = Uhrzeit in der Primärquelle veröffentlicht (BLS 08:30 ET); assumed_practice = Uhrzeit nicht in der Primärquelle genannt, aus bisheriger Praxis übernommen (FOMC-Statement 14:00 ET) – Datum bestätigt, Uhrzeit angenommen; none = kein Entscheidungszeitpunkt.",
+      "status": "official = im offiziellen Veröffentlichungskalender; tentative = vorläufig bis zur Bestätigung in der vorangehenden Sitzung (Fed).",
+      "time_local / time_berlin": "Nur Anzeige; maßgeblich ist decision_utc."
+    },
+    "review_policy": {
+      "interval_days": 30,
+      "pre_event_check_days": 28,
+      "rule": "Je Typ Prüfung gegen die Primärquelle spätestens alle 30 Tage und zusätzlich innerhalb der 28 Tage vor jedem Termin; next_check_due = früheres der beiden Daten. Außerplanmäßige Fed-Termine: wöchentliche Sichtung der Fed-Pressemitteilungen (Entscheidung Axel 16.12.2026).",
+      "status_logic": "CURRENT (geprüft, Frist nicht überschritten) / REVIEW_DUE (Frist überschritten oder Quelle geändert; Termine bleiben, Aktualität nicht bestätigt) / STALE_UNVERIFIED (Quelle nicht erreichbar, widersprüchlich oder Termin nicht bestätigbar). Auswertung erfordert Codeänderung (#140 Stufe 1); Wirkung auf Ampelflags ausdrücklich festzulegen und zu testen.",
+      "history": "Terminänderungen werden nicht überschrieben: alter Wert, neuer Wert, Änderungsdatum und Quelle in changes[] des Eintrags; frühere Briefings bleiben über die Dateiversion reproduzierbar."
+    },
+    "sources_by_type": {
+      "FOMC": {
+        "primary": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+        "secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm (Stand 09.12.2026)",
+        "schedule_status": "tentative (revidierter Plan vom 12.11.2026, maßgeblich gegenüber 05.09.2025)",
+        "retrieved": "2026-12-16",
+        "last_checked": "2026-12-16",
+        "checked_by": "Entwurf Claude (Primärquellen 15./16.12.2026); Prüfbericht 01 gegen aktuelle Primärquellen 16.12.2026",
+        "next_check_due": "2026-12-30"
+      },
+      "CPI": {
+        "primary": "https://www.bls.gov/schedule/news_release/cpi.htm",
+        "schedule_status": "official",
+        "retrieved": "2026-12-15",
+        "last_checked": "2026-12-16",
+        "checked_by": "Entwurf Claude (Primärquellen 15./16.12.2026); Prüfbericht 01 gegen aktuelle Primärquellen 16.12.2026",
+        "next_check_due": "2027-01-14"
+      },
+      "NFP": {
+        "primary": "https://www.bls.gov/schedule/news_release/empsit.htm",
+        "schedule_status": "official",
+        "retrieved": "2026-12-15",
+        "last_checked": "2026-12-16",
+        "checked_by": "Entwurf Claude (Primärquellen 15./16.12.2026); Prüfbericht 01 gegen aktuelle Primärquellen 16.12.2026",
+        "next_check_due": "2027-01-08"
+      },
+      "FOMC_STRATEGY": {
+        "primary": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+        "schedule_status": "tentative",
+        "retrieved": "2026-12-16",
+        "last_checked": "2026-12-16",
+        "checked_by": "Entwurf Claude (Primärquellen 15./16.12.2026); Prüfbericht 01 gegen aktuelle Primärquellen 16.12.2026",
+        "next_check_due": "wie FOMC (gleiche Primärquelle)"
+      }
+    },
+    "expected_counts": {
+      "2027": {
+        "FOMC": 7,
+        "FOMC_STRATEGY": 1,
+        "CPI": 12,
+        "NFP": 12
+      },
+      "2028": {
+        "FOMC": "1 (nur Januar, Vorschau)"
+      },
+      "note": "Gezählt nach Veröffentlichungsdatum im Kalenderjahr. CPI und NFP 2027: je 12 Termine (Referenzmonate Dezember 2026 bis November 2027)."
+    },
+    "verification_status_2027": "Produktiv übernommen 02.01.2027 aus Entwurf 2 (uiq-tracker, Branch kalender-2027-entwurf, Abnahme Axel 16.12.2026), Termine unverändert. Letzter Abgleich 30.12.2026 nur gegen gespeicherte Kopien der Primärquellen (Direktabruf HTTP 403, kein Frischenachweis). Entwurf 2 (16.12.2026): Termine und Zeiten durch Prüfbericht 01 bestätigt; Hinweise H1 (decision_time_basis), H2 (Definition meeting_start_utc), H4 (Metadaten und Sollanzahlen je Typ) eingearbeitet. H3 (abweichende Fensterdauer Client/Server) bestehender Befund, separat. Statuslogik und Erinnerung: #140 Stufe 1 (Code) bzw. geplante Aufgabe."
   },
   "events": [
     {
@@ -38,18 +108,477 @@
       "decision_utc": "2026-12-09T19:00:00Z",
       "note": "Statement 14:00 EST (20:00 MEZ, da bereits Standardzeit beiderseits). Zweitägige Sitzung 08.–09.12., mit aktualisierten Wirtschaftsprojektionen."
     },
-
-    { "type": "NFP", "label": "Non-Farm Payrolls August", "decision_utc": "2026-08-07T12:30:00Z" },
-    { "type": "NFP", "label": "Non-Farm Payrolls September", "decision_utc": "2026-09-04T12:30:00Z" },
-    { "type": "NFP", "label": "Non-Farm Payrolls Oktober", "decision_utc": "2026-10-02T12:30:00Z" },
-    { "type": "NFP", "label": "Non-Farm Payrolls November", "decision_utc": "2026-11-06T13:30:00Z", "note": "Bereits EST (UTC-5) — nach US-DST-Ende 01.11." },
-    { "type": "NFP", "label": "Non-Farm Payrolls Dezember", "decision_utc": "2026-12-04T13:30:00Z" },
-
-    { "type": "CPI", "label": "CPI Juni-Daten", "decision_utc": "2026-07-14T12:30:00Z", "note": "Dienstag, 08:30 EDT — HEUTE, 14.07.2026." },
-    { "type": "CPI", "label": "CPI Juli-Daten", "decision_utc": "2026-08-12T12:30:00Z", "note": "Mittwoch, 08:30 EDT." },
-    { "type": "CPI", "label": "CPI August-Daten", "decision_utc": "2026-09-11T12:30:00Z", "note": "Freitag, 08:30 EDT." },
-    { "type": "CPI", "label": "CPI September-Daten", "decision_utc": "2026-10-14T12:30:00Z", "note": "Mittwoch, 08:30 EDT." },
-    { "type": "CPI", "label": "CPI Oktober-Daten", "decision_utc": "2026-11-10T13:30:00Z", "note": "Dienstag, 08:30 EST — bereits Standardzeit." },
-    { "type": "CPI", "label": "CPI November-Daten", "decision_utc": "2026-12-10T13:30:00Z", "note": "Donnerstag, 08:30 EST." }
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls August",
+      "decision_utc": "2026-08-07T12:30:00Z"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls September",
+      "decision_utc": "2026-09-04T12:30:00Z"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Oktober",
+      "decision_utc": "2026-10-02T12:30:00Z"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls November",
+      "decision_utc": "2026-11-06T13:30:00Z",
+      "note": "Bereits EST (UTC-5) — nach US-DST-Ende 01.11."
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Dezember",
+      "decision_utc": "2026-12-04T13:30:00Z"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Juni-Daten",
+      "decision_utc": "2026-07-14T12:30:00Z",
+      "note": "Dienstag, 08:30 EDT — HEUTE, 14.07.2026."
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Juli-Daten",
+      "decision_utc": "2026-08-12T12:30:00Z",
+      "note": "Mittwoch, 08:30 EDT."
+    },
+    {
+      "type": "CPI",
+      "label": "CPI August-Daten",
+      "decision_utc": "2026-09-11T12:30:00Z",
+      "note": "Freitag, 08:30 EDT."
+    },
+    {
+      "type": "CPI",
+      "label": "CPI September-Daten",
+      "decision_utc": "2026-10-14T12:30:00Z",
+      "note": "Mittwoch, 08:30 EDT."
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Oktober-Daten",
+      "decision_utc": "2026-11-10T13:30:00Z",
+      "note": "Dienstag, 08:30 EST — bereits Standardzeit."
+    },
+    {
+      "type": "CPI",
+      "label": "CPI November-Daten",
+      "decision_utc": "2026-12-10T13:30:00Z",
+      "note": "Donnerstag, 08:30 EST."
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Dezember 2026",
+      "decision_utc": "2027-01-08T13:30:00Z",
+      "reference_month": "2026-12",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Dezember 2026-Daten",
+      "decision_utc": "2027-01-13T13:30:00Z",
+      "reference_month": "2026-12",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid Januar",
+      "meeting_start_utc": "2027-01-26T00:00:00Z",
+      "decision_utc": "2027-01-27T19:00:00Z",
+      "time_local": "14:00 EST",
+      "time_berlin": "20:00 MEZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 26.–27.01. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt.",
+      "decision_time_basis": "assumed_practice"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Januar 2027",
+      "decision_utc": "2027-02-05T13:30:00Z",
+      "reference_month": "2027-01",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Januar 2027-Daten",
+      "decision_utc": "2027-02-11T13:30:00Z",
+      "reference_month": "2027-01",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Februar 2027",
+      "decision_utc": "2027-03-05T13:30:00Z",
+      "reference_month": "2027-02",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Februar 2027-Daten",
+      "decision_utc": "2027-03-10T13:30:00Z",
+      "reference_month": "2027-02",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid März (SEP laut Fed-Kalender)",
+      "meeting_start_utc": "2027-03-16T00:00:00Z",
+      "decision_utc": "2027-03-17T18:00:00Z",
+      "time_local": "14:00 EDT",
+      "time_berlin": "19:00 MEZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 16.–17.03. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt. SEP-Kennzeichnung nur im Fed-Kalender (Stand 09.12.2026), nicht in der Pressemitteilung.",
+      "decision_time_basis": "assumed_practice"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls März 2027",
+      "decision_utc": "2027-04-02T12:30:00Z",
+      "reference_month": "2027-03",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI März 2027-Daten",
+      "decision_utc": "2027-04-13T12:30:00Z",
+      "reference_month": "2027-03",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid April",
+      "meeting_start_utc": "2027-04-27T00:00:00Z",
+      "decision_utc": "2027-04-28T18:00:00Z",
+      "time_local": "14:00 EDT",
+      "time_berlin": "20:00 MESZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 27.–28.04. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt.",
+      "decision_time_basis": "assumed_practice"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls April 2027",
+      "decision_utc": "2027-05-07T12:30:00Z",
+      "reference_month": "2027-04",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI April 2027-Daten",
+      "decision_utc": "2027-05-12T12:30:00Z",
+      "reference_month": "2027-04",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Mai 2027",
+      "decision_utc": "2027-06-04T12:30:00Z",
+      "reference_month": "2027-05",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid Juni (SEP laut Fed-Kalender)",
+      "meeting_start_utc": "2027-06-08T00:00:00Z",
+      "decision_utc": "2027-06-09T18:00:00Z",
+      "time_local": "14:00 EDT",
+      "time_berlin": "20:00 MESZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 08.–09.06. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt. SEP-Kennzeichnung nur im Fed-Kalender (Stand 09.12.2026), nicht in der Pressemitteilung.",
+      "decision_time_basis": "assumed_practice"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Mai 2027-Daten",
+      "decision_utc": "2027-06-10T12:30:00Z",
+      "reference_month": "2027-05",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Juni 2027",
+      "decision_utc": "2027-07-02T12:30:00Z",
+      "reference_month": "2027-06",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Juni 2027-Daten",
+      "decision_utc": "2027-07-14T12:30:00Z",
+      "reference_month": "2027-06",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid Juli",
+      "meeting_start_utc": "2027-07-27T00:00:00Z",
+      "decision_utc": "2027-07-28T18:00:00Z",
+      "time_local": "14:00 EDT",
+      "time_berlin": "20:00 MESZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 27.–28.07. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt.",
+      "decision_time_basis": "assumed_practice"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Juli 2027",
+      "decision_utc": "2027-08-06T12:30:00Z",
+      "reference_month": "2027-07",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Juli 2027-Daten",
+      "decision_utc": "2027-08-11T12:30:00Z",
+      "reference_month": "2027-07",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls August 2027",
+      "decision_utc": "2027-09-03T12:30:00Z",
+      "reference_month": "2027-08",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI August 2027-Daten",
+      "decision_utc": "2027-09-14T12:30:00Z",
+      "reference_month": "2027-08",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid September (SEP laut Fed-Kalender)",
+      "meeting_start_utc": "2027-09-14T00:00:00Z",
+      "decision_utc": "2027-09-15T18:00:00Z",
+      "time_local": "14:00 EDT",
+      "time_berlin": "20:00 MESZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 14.–15.09. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt. SEP-Kennzeichnung nur im Fed-Kalender (Stand 09.12.2026), nicht in der Pressemitteilung.",
+      "decision_time_basis": "assumed_practice"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls September 2027",
+      "decision_utc": "2027-10-08T12:30:00Z",
+      "reference_month": "2027-09",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI September 2027-Daten",
+      "decision_utc": "2027-10-14T12:30:00Z",
+      "reference_month": "2027-09",
+      "time_local": "08:30 EDT",
+      "time_berlin": "14:30 MESZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC_STRATEGY",
+      "label": "FOMC-Strategiesitzung Oktober 2027 (kein Zinsentscheid)",
+      "meeting_start_utc": "2027-10-26T00:00:00Z",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "retrieved": "2026-12-16",
+      "note": "Sitzung 26.–27.10.2027, laut Fed ohne geldpolitische Entscheidung (Strategiediskussion). Kein decision_utc → setzt kein fed_window-Flag.",
+      "decision_time_basis": "none"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls Oktober 2027",
+      "decision_utc": "2027-11-05T12:30:00Z",
+      "reference_month": "2027-10",
+      "time_local": "08:30 EDT",
+      "time_berlin": "13:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI Oktober 2027-Daten",
+      "decision_utc": "2027-11-10T13:30:00Z",
+      "reference_month": "2027-10",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid November (SEP laut Fed-Kalender)",
+      "meeting_start_utc": "2027-11-16T00:00:00Z",
+      "decision_utc": "2027-11-17T19:00:00Z",
+      "time_local": "14:00 EST",
+      "time_berlin": "20:00 MEZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 16.–17.11. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt. SEP-Kennzeichnung nur im Fed-Kalender (Stand 09.12.2026), nicht in der Pressemitteilung.",
+      "decision_time_basis": "assumed_practice"
+    },
+    {
+      "type": "NFP",
+      "label": "Non-Farm Payrolls November 2027",
+      "decision_utc": "2027-12-03T13:30:00Z",
+      "reference_month": "2027-11",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "CPI",
+      "label": "CPI November 2027-Daten",
+      "decision_utc": "2027-12-10T13:30:00Z",
+      "reference_month": "2027-11",
+      "time_local": "08:30 EST",
+      "time_berlin": "14:30 MEZ",
+      "status": "official",
+      "source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "retrieved": "2026-12-15",
+      "decision_time_basis": "official_schedule"
+    },
+    {
+      "type": "FOMC",
+      "label": "FOMC-Zinsentscheid Januar 2028",
+      "meeting_start_utc": "2028-01-25T00:00:00Z",
+      "decision_utc": "2028-01-26T19:00:00Z",
+      "time_local": "14:00 EST",
+      "time_berlin": "20:00 MEZ",
+      "status": "tentative",
+      "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm",
+      "source_secondary": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "retrieved": "2026-12-16",
+      "note": "Zweitägige Sitzung 25.–26.01. Statement-Uhrzeit 14:00 ET nach bisheriger Praxis, in der Pressemitteilung vom 12.11.2026 nicht genannt.",
+      "decision_time_basis": "assumed_practice"
+    }
   ]
 }
